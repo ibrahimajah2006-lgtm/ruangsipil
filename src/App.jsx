@@ -1,0 +1,664 @@
+import { useEffect, useRef, useState } from 'react'
+import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs'
+import worker from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url'
+pdfjs.GlobalWorkerOptions.workerSrc = worker
+
+/* ---------- penyimpanan ---------- */
+const dbp = () => new Promise((ok, no) => {
+  const r = indexedDB.open('ruang-sipil', 1)
+  r.onupgradeneeded = () => r.result.createObjectStore('docs', { keyPath: 'id' })
+  r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error)
+})
+const db = async (mode, fn) => {
+  const d = await dbp()
+  return new Promise((ok, no) => {
+    const t = d.transaction('docs', mode), r = fn(t.objectStore('docs'))
+    t.oncomplete = () => ok(r.result); t.onerror = t.onabort = () => no(t.error)
+  })
+}
+function useSaved(key, init) {
+  const [v, set] = useState(() => { try { return JSON.parse(localStorage.getItem(key)) ?? init } catch { return init } })
+  useEffect(() => { localStorage.setItem(key, JSON.stringify(v)) }, [key, v])
+  return [v, set]
+}
+const day = (d = new Date()) => d.toLocaleDateString('en-CA')
+const daysLeft = d => Math.round((new Date(d) - new Date(day())) / 864e5)
+
+const MATKUL = [['Ilmu Bumi','IBM','#E07A5F'],['Fisika','FIS','#38BDF8'],['MTK 1','MTK','#A78BFA'],['Menggambar Bangunan','MGB','#2DD4BF'],['Kemanusiaan dan Keimanan','KDK','#D6C7AE'],['Statika','STK','#FB923C'],['Kimia','KIM','#22C55E']]
+const find = n => MATKUL.find(m => m[0] === n) || ['Umum', 'UMM', '#8B98B1']
+const Badge = ({ mk }) => { const [, k, c] = find(mk); return <span className="badge" style={{ background: c + '1f', borderColor: c + '55' }}><i style={{ background: c }} />{k}</span> }
+const Pilih = ({ value, onChange }) => <select aria-label="Mata kuliah" value={value} onChange={e => onChange(e.target.value)}>{[...MATKUL.map(m => m[0]), 'Umum'].map(n => <option key={n}>{n}</option>)}</select>
+const Chips = ({ value, onChange }) => <div className="gulir"><div>{[0, 1].map(k => <div key={k} aria-hidden={k === 1}>{['Semua', ...MATKUL.map(m => m[0]), 'Umum'].map(n => <button key={n} tabIndex={k ? -1 : 0} aria-pressed={value === n} onClick={() => onChange(n)} style={{ '--c': find(n)[2] }}>{n}</button>)}</div>)}</div></div>
+const cocok = (f, mk) => f === 'Semua' || find(mk)[0] === f
+
+const BANK = [
+  ['Manakah yang merupakan besaran skalar?', ['Usaha', 'Gaya', 'Perpindahan'], 'Usaha dan energi adalah skalar, gaya adalah vektor.'],
+  ['Resultan 6 N dan 8 N yang tegak lurus?', ['10 N', '14 N', '2 N'], '√(6² + 8²) = 10 N, bukan dijumlah biasa.'],
+  ['Dua gaya 10 N mengapit 60°. Resultannya?', ['10√3 N', '20 N', '10 N'], '√(100 + 100 + 200·cos 60°) = √300.'],
+  ['(4i + 2j) + (3i + 6j) = ?', ['7i + 8j', '12i + 12j', '15'], 'Jumlahkan komponen sejenis.'],
+  ['Hasil k × i adalah?', ['j', '−j', 'k'], 'Ikuti siklus i → j → k → i.'],
+  ['Dimensi daya?', ['[M][L]²[T]⁻³', '[M][L]²[T]⁻²', '[M][L][T]⁻¹'], 'Daya = energi per waktu.'],
+  ['Momen maksimum balok sederhana dengan beban merata q?', ['qL²/8', 'qL²/2', 'qL/4'], 'Di tengah bentang, M = qL²/8.'],
+  ['Momen maksimum balok sederhana dengan beban P di tengah?', ['PL/4', 'PL/8', 'PL/2'], 'Reaksi P/2 dikali lengan L/2.'],
+  ['Kuat tekan beton f’c umumnya diacu pada umur?', ['28 hari', '7 hari', '90 hari'], 'Umur standar pengujian adalah 28 hari.'],
+  ['Uji slump digunakan untuk mengukur?', ['Kelecakan beton segar', 'Kuat tarik', 'Kadar udara'], 'Slump menunjukkan workability.'],
+  ['Jumlah reaksi pada tumpuan jepit (2D)?', ['3', '1', '2'], 'Gaya horizontal, vertikal, dan momen.'],
+  ['Modulus elastisitas baja tulangan menurut SNI?', ['200.000 MPa', '20.000 MPa', '2.000 MPa'], 'Es = 200.000 MPa.'],
+  ['Kadar air tanah didefinisikan sebagai?', ['Berat air / berat butiran kering', 'Berat air / berat total', 'Volume air / volume pori'], 'w = Ww/Ws × 100%.'],
+  ['Tekanan hidrostatis pada kedalaman h?', ['ρgh', 'ρg/h', 'ρh²'], 'Tekanan naik linear terhadap kedalaman.'],
+  ['Persamaan debit aliran?', ['Q = A·v', 'Q = A/v', 'Q = v/A'], 'Luas penampang dikali kecepatan.'],
+].map(([q, o, e]) => ({ q, o, a: o[0], e }))
+const shuffle = a => [...a].sort(() => Math.random() - 0.5)
+
+function Quiz({ cards, onDone, onPoint }) {
+  const [list] = useState(() => shuffle([...BANK, ...cards.map(c => ({ q: c.q, a: c.a, e: c.a, open: true }))]).slice(0, 3)
+    .map(x => ({ ...x, o: x.open ? [] : shuffle(x.o) })))
+  const [i, setI] = useState(0), [pick, setPick] = useState(null)
+  const x = list[i]
+  useEffect(() => {
+    const esc = e => { if (e.key === 'Escape') onDone() }
+    window.addEventListener('keydown', esc)
+    return () => window.removeEventListener('keydown', esc)
+  }, [onDone])
+  const answer = v => { setPick(v); if (v === x.a) onPoint(10) }
+  const next = () => { setPick(null); i + 1 < list.length ? setI(i + 1) : onDone() }
+  return <div className="gate" role="dialog" aria-modal="true" aria-label="Daily Warmup"><div className="sheet">
+    <h1>Daily Warmup</h1><p>Soal {i + 1} dari {list.length}</p><h2>{x.q}</h2>
+    {x.open
+      ? pick === null ? <button onClick={() => setPick('open')}>Lihat jawaban</button> : null
+      : x.o.map(o => <button key={o} disabled={pick !== null} onClick={() => answer(o)}
+          className={'opt ' + (pick && o === x.a ? 'right' : pick === o ? 'wrong' : '')}>{o}</button>)}
+    {pick !== null && <><p>{x.e}</p>{x.open
+      ? <><button onClick={next}>Belum ingat +0</button><button onClick={() => { onPoint(10); next() }}>Ingat +10</button></>
+      : <button onClick={next}>{i + 1 < list.length ? 'Soal berikutnya' : 'Selesai'}</button>}</>}
+    <button className="link" onClick={onDone}>Tutup</button>
+  </div></div>
+}
+
+function Materi({ f, setF }) {
+  const [docs, setDocs] = useState([]), [q, setQ] = useState(''), [msg, setMsg] = useState('')
+  const [mk, setMk] = useState('Fisika'), [topik, setTopik] = useState(''), [view, setView] = useState(null)
+  const blob = useRef(null)
+  const lepas = () => { if (blob.current) URL.revokeObjectURL(blob.current); blob.current = null }
+  useEffect(() => lepas, [])
+  const load = () => db('readonly', s => s.getAll()).then(setDocs).catch(() => setMsg('Penyimpanan browser tidak bisa dibuka.'))
+  useEffect(() => { load(); navigator.storage?.persist?.() }, [])
+  const upload = async e => {
+    const files = [...e.target.files]; e.target.value = ''
+    for (const f of files) try {
+      setMsg('Membaca ' + f.name + '…')
+      const pdf = await pdfjs.getDocument({ data: await f.arrayBuffer() }).promise, pages = []
+      for (let p = 1; p <= pdf.numPages; p++) {
+        const c = await (await pdf.getPage(p)).getTextContent()
+        pages.push(c.items.map(t => t.str).join(' ').replace(/\s+/g, ' '))
+      }
+      await db('readwrite', s => s.put({ id: crypto.randomUUID(), name: f.name, mk, topik: topik.trim() || 'Lainnya', pages, file: f }))
+      setMsg(f.name + ' tersimpan.')
+    } catch { setMsg(f.name + ' gagal dibaca. Pastikan PDF tidak rusak atau terkunci.') }
+    load()
+  }
+  const open = (d, p = 1) => {
+    lepas(); blob.current = URL.createObjectURL(d.file)
+    setView({ id: d.id, url: blob.current + '#page=' + p, name: d.name, p, key: d.id + p })
+  }
+  const term = q.trim().toLowerCase()
+  const hits = []
+  if (term) for (const d of docs.filter(d => cocok(f, d.mk))) d.pages.forEach((t, i) => {
+    const low = t.toLowerCase()
+    for (let k = low.indexOf(term); k >= 0; k = low.indexOf(term, k + term.length))
+      hits.push({ d, p: i + 1, k, a: t.slice(Math.max(0, k - 60), k), m: t.slice(k, k + term.length), b: t.slice(k + term.length, k + term.length + 80) })
+  })
+  const order = d => { const i = MATKUL.findIndex(m => m[0] === d); return i < 0 ? 9 : i }
+  const groups = [...new Set(docs.filter(d => cocok(f, d.mk)).map(d => d.mk || 'Umum'))].sort((a, b) => order(a) - order(b))
+  return <>
+    <input className="search" placeholder="Cari di semua PDF, misalnya: momen inersia" value={q} onChange={e => setQ(e.target.value)} />
+    <Chips value={f} onChange={setF} />
+    {term && <section><h2>{hits.length} kemunculan ditemukan{hits.length > 80 ? ', 80 pertama ditampilkan' : ''}</h2>
+      {hits.slice(0, 80).map(h => <button className="row" key={h.d.id + h.p + '-' + h.k} onClick={() => open(h.d, h.p)}>
+        <b>{h.d.name}, hlm. {h.p}</b><span>…{h.a}<mark>{h.m}</mark>{h.b}…</span></button>)}</section>}
+    {view && <section><h2>{view.name}</h2>
+      <a href={view.url} target="_blank" rel="noreferrer">Buka di tab baru (halaman {view.p})</a>
+      <iframe key={view.key} src={view.url} title={view.name} /></section>}
+    <section><h2>Tambah materi</h2>
+      <Pilih value={mk} onChange={setMk} />
+      <input placeholder="Pertemuan / topik" value={topik} onChange={e => setTopik(e.target.value)} />
+      <input type="file" accept="application/pdf" multiple onChange={upload} /><p>{msg}</p></section>
+    {!docs.length && <p>Belum ada materi. Isi mata kuliah, lalu pilih PDF pertamamu.</p>}
+    {groups.map(g => <section key={g}><h2><Badge mk={g} /> {g}</h2>
+      {docs.filter(d => (d.mk || 'Umum') === g).sort((a, b) => a.topik.localeCompare(b.topik, 'id', { numeric: true })).map(d =>
+        <div className="line" key={d.id}><button className="row" onClick={() => open(d)}><b>{d.topik}</b><span>{d.name} ({d.pages.length} hlm.)</span></button>
+          <button className="link" onClick={async () => { if (confirm('Hapus ' + d.name + '?')) { await db('readwrite', s => s.delete(d.id)); if (view?.id === d.id) { lepas(); setView(null) } load() } }}>Hapus</button></div>)}
+    </section>)}
+  </>
+}
+
+function ics(t) {
+  const d = t.date.replaceAll('-', '')
+  const text = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//RuangSipil//ID', 'BEGIN:VEVENT', 'UID:' + t.id + '@ruangsipil',
+    'DTSTAMP:' + new Date().toISOString().replace(/[-:]|\.\d+/g, ''), 'DTSTART;VALUE=DATE:' + d, 'SUMMARY:[' + find(t.mk)[1] + '] ' + t.name,
+    'BEGIN:VALARM', 'TRIGGER:-P1D', 'ACTION:DISPLAY', 'DESCRIPTION:' + t.name, 'END:VALARM', 'END:VEVENT', 'END:VCALENDAR'].join('\r\n')
+  const a = document.createElement('a')
+  a.href = URL.createObjectURL(new Blob([text], { type: 'text/calendar' })); a.download = 'pengingat.ics'; a.click()
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000)
+}
+
+function Jadwal({ tasks, setTasks }) {
+  const [name, setName] = useState(''), [date, setDate] = useState(''), [mk, setMk] = useState('Umum')
+  const add = () => { if (name && date) { setTasks([...tasks, { id: Date.now(), name, date, mk }]); setName(''); window.Notification?.requestPermission() } }
+  return <section><h2>Tugas dan ujian</h2>
+    <input placeholder="Contoh: UTS Mekanika Tanah" value={name} onChange={e => setName(e.target.value)} />
+    <input type="date" value={date} onChange={e => setDate(e.target.value)} />
+    <Pilih value={mk} onChange={setMk} />
+    <button onClick={add}>Tambah pengingat</button>
+    {[...tasks].sort((a, b) => a.date.localeCompare(b.date)).map(t => { const n = daysLeft(t.date); return <div className="line" key={t.id}>
+      <div className={'row ' + (n <= 3 ? 'urgent' : '')}><b><Badge mk={t.mk} /> {t.name}</b><span>{t.date}, {n < 0 ? 'sudah lewat' : n === 0 ? 'hari ini' : n + ' hari lagi'}</span></div>
+      <button className="link" onClick={() => ics(t)}>Ke kalender</button>
+      <button className="link" onClick={() => setTasks(tasks.filter(x => x.id !== t.id))}>Selesai</button></div> })}
+  </section>
+}
+
+function Kartu({ cards, setCards, onPoint }) {
+  const [q, setQ] = useState(''), [a, setA] = useState(''), [hint, setHint] = useState(''), [mk, setMk] = useState('Fisika')
+  const [f, setF] = useState('Semua'), [show, setShow] = useState(0)
+  const [edit, setEdit] = useState(null), form = useRef(null)
+  const kosong = () => { setQ(''); setA(''); setHint(''); setEdit(null) }
+  const simpan = () => {
+    const isi = { q: q.trim(), a: a.trim(), hint: hint.trim(), mk }
+    if (!isi.q || !isi.a) return
+    setCards(edit ? cards.map(x => x.id === edit ? { ...x, ...isi } : x) : [...cards, { id: Date.now(), ...isi, box: 0, due: day() }])
+    kosong()
+  }
+  const due = cards.filter(c => c.due <= day() && cocok(f, c.mk)), c = due[0]
+  const grade = (g, xp) => {
+    const box = [0, Math.max(1, c.box), Math.min(c.box + 1, 5), Math.min(c.box + 2, 5)][g], d = new Date()
+    d.setDate(d.getDate() + (g === 0 ? 0 : g === 1 ? 1 : [0, 1, 3, 7, 14, 30][box]))
+    setCards([...cards.filter(x => x.id !== c.id), { ...c, box, due: day(d) }]); setShow(0); onPoint(xp)
+  }
+  return <><Chips value={f} onChange={v => { setF(v); setShow(0) }} /><section><h2>Ulangan hari ini: {due.length} kartu</h2>
+    {c ? <div className="flash" key={c.id}><Badge mk={c.mk} /><h3>{c.q}</h3>
+      {show === 1 && <p>Hint: {c.hint || 'Belum ada hint untuk kartu ini.'}</p>}
+      {show === 2 ? <><p>{c.a}</p>{[['Ulang', 0], ['Ragu', 2], ['Paham', 5], ['Hafal', 10]].map(([t, xp], g) => <button key={t} onClick={() => grade(g, xp)}>{t} +{xp}</button>)}</>
+        : <><button onClick={() => setShow(1)}>Lihat hint</button><button onClick={() => setShow(2)}>Lihat jawaban</button></>}</div>
+      : <p>Tidak ada kartu yang jatuh tempo.</p>}</section>
+    <section ref={form}><h2>Buat kartu</h2><Pilih value={mk} onChange={setMk} />
+      <input placeholder="Pertanyaan" value={q} onChange={e => setQ(e.target.value)} />
+      <input placeholder="Hint / analogi (opsional)" value={hint} onChange={e => setHint(e.target.value)} />
+      <input placeholder="Jawaban" value={a} onChange={e => setA(e.target.value)} />
+      <button onClick={simpan}>{edit ? 'Simpan perubahan' : 'Simpan kartu'}</button>{edit && <button onClick={kosong}>Batal</button>}</section>
+    <section><details><summary>Kelola kartu tersimpan ({cards.length})</summary>
+      {cards.map(x => <div className="line" key={x.id}><div className="row"><b><Badge mk={x.mk} /> {x.q}</b><span>{x.a}</span></div>
+        <button className="link" onClick={() => { setEdit(x.id); setQ(x.q); setA(x.a); setHint(x.hint || ''); setMk(x.mk || 'Umum'); form.current?.scrollIntoView({ behavior: 'smooth' }) }}>Edit</button>
+        <button className="link" onClick={() => { if (confirm('Hapus kartu ini?')) { setCards(cards.filter(y => y.id !== x.id)); if (edit === x.id) kosong() } }}>Hapus</button></div>)}
+    </details></section></>
+}
+
+function Balok() {
+  const [L, setL] = useState(6), [P, setP] = useState(20), [a, setAa] = useState(3), [w, setW] = useState(5)
+  const ubahL = v => { setL(v); setAa(old => Math.min(old, v)) }
+  const Ra = P * (L - a) / L + w * L / 2, Rb = P + w * L - Ra
+  const xs = [...Array.from({ length: 101 }, (_, i) => i * L / 100), ...(a > 0 && a < L ? [a, a + 1e-6] : [])].sort((m, n) => m - n)
+  const V = x => Ra - w * x - (x > a || a === 0 ? P : 0), M = x => Ra * x - w * x * x / 2 - (x > a ? P * (x - a) : 0)
+  const plot = (f, down, title) => {
+    const vals = xs.map(f), hi = Math.max(...vals), lo = Math.min(...vals), max = Math.max(Math.abs(hi), Math.abs(lo)) || 1
+    const tanda = v => (v > 0.005 ? '+' : v < -0.005 ? '−' : '') + Math.abs(v).toFixed(2)
+    const pts = xs.map(x => `${x / L * 600},${80 + (down ? 1 : -1) * f(x) / max * 70}`).join(' ')
+    return <><h3>{title}: maks {tanda(hi)}, min {tanda(lo)}</h3><svg viewBox="0 0 600 160"><line x1="0" y1="80" x2="600" y2="80" stroke="currentColor" />
+      <polygon points={`0,80 ${pts} 600,80`} fill="#f5b80066" stroke="var(--grafik)" strokeWidth="2.5" /></svg></>
+  }
+  const slider = (label, v, set, min, max) => <label>{label}: <b>{v}</b><input type="range" min={min} max={max} step="0.5" value={v} onChange={e => set(+e.target.value)} /></label>
+  return <section><h2>Lab balok sederhana</h2><p>Tebak dulu bentuk diagramnya, lalu geser beban untuk membuktikan.</p>
+    {slider('Bentang L (m)', L, ubahL, 2, 12)}{slider('Beban terpusat P (kN)', P, setP, 0, 100)}
+    {slider('Posisi P dari kiri (m)', a, setAa, 0, L)}{slider('Beban merata q (kN/m)', w, setW, 0, 30)}
+    <p>Reaksi kiri <b>{Ra.toFixed(2)} kN</b>, reaksi kanan <b>{Rb.toFixed(2)} kN</b></p>
+    {plot(V, false, 'Gaya lintang SFD (kN)')}{plot(M, true, 'Momen BMD (kNm)')}</section>
+}
+
+function Vektor() {
+  const [F, setF] = useState([{ m: 3, d: 0 }, { m: 4, d: 90 }]), [snap, setSnap] = useState(true)
+  const [para, setPara] = useState(true), [komp, setKomp] = useState(false), [drag, setDrag] = useState(null)
+  const set = (i, v) => setF(old => old.map((x, j) => j === i ? { ...x, ...v } : x))
+  const xy = ({ m, d }) => [m * Math.cos(d * Math.PI / 180), m * Math.sin(d * Math.PI / 180)]
+  const [a, b] = F.map(xy), R = [a[0] + b[0], a[1] + b[1]], r = Math.hypot(...R)
+  const diff = Math.abs(F[0].d - F[1].d) % 360, al = diff > 180 ? 360 - diff : diff
+  const th = r < 0.005 ? 0 : (Math.atan2(R[1], R[0]) * 180 / Math.PI + 360) % 360
+  const P = ([x, y]) => [x * 10, -y * 10]
+  const move = e => {
+    if (drag === null) return
+    const p = new DOMPoint(e.clientX, e.clientY).matrixTransform(e.currentTarget.getScreenCTM().inverse())
+    const step = snap ? 15 : 1, d = Math.round((Math.atan2(-p.y, p.x) * 180 / Math.PI + 360) / step) * step % 360
+    set(drag, { d, m: Math.min(20, Math.round(Math.hypot(p.x, p.y) / 5) / 2) })
+  }
+  const arrow = (v, color, label) => { if (Math.hypot(...v) < 0.05) return null
+    const [x, y] = P(v), t = Math.atan2(y, x)
+    return <g stroke={color} fill={color}><line x2={x} y2={y} strokeWidth="4" /><path d={`M${x} ${y}L${x - 13 * Math.cos(t - 0.4)} ${y - 13 * Math.sin(t - 0.4)}L${x - 13 * Math.cos(t + 0.4)} ${y - 13 * Math.sin(t + 0.4)}Z`} /><text x={x + 8} y={y - 8} stroke="none">{label}</text></g> }
+  const n = v => v.toFixed(2)
+  return <section><h2>Lab vektor <Badge mk="Fisika" /></h2>
+    {[['Searah 0°', 5, 5, 0], ['Berlawanan 180°', 10, 6, 180], ['Tegak lurus 90°', 3, 4, 90], ['Sudut 60°', 10, 10, 60], ['Sudut 120°', 8, 8, 120]].map(([t, m, k, d]) => <button key={t} onClick={() => setF([{ m, d: 0 }, { m: k, d }])}>{t}</button>)}
+    <div>{[['Snap 15°', snap, setSnap], ['Jajaran genjang', para, setPara], ['Komponen Fx/Fy', komp, setKomp]].map(([t, v, on]) => <button key={t} aria-pressed={v} onClick={() => on(!v)}>{t}</button>)}</div>
+    <svg className="kanvas" viewBox="-230 -230 460 460" onPointerMove={move} onPointerUp={() => setDrag(null)} onPointerCancel={() => setDrag(null)}>
+      {Array.from({ length: 41 }, (_, i) => (i - 20) * 10).map(v => <path key={v} d={`M${v} -200V200M-200 ${v}H200`} stroke="currentColor" opacity={v ? 0.1 : 0.7} />)}
+      <text x="208" y="4" fill="currentColor">X</text><text x="-4" y="-208" fill="currentColor">Y</text><text x="90" y="16" fill="currentColor" fontSize="11">10 N</text>
+      {para && <path d={`M${P(a)}L${P(R)}L${P(b)}`} fill="none" stroke="currentColor" strokeDasharray="5" />}
+      {komp && [[a, '#38BDF8'], [b, '#A78BFA']].map(([v, c]) => <path key={c} d={`M0 0H${P(v)[0]}V${P(v)[1]}`} fill="none" stroke={c} strokeDasharray="4" />)}
+      {arrow(a, '#38BDF8', 'F1')}{arrow(b, '#A78BFA', 'F2')}{arrow(R, '#F5A623', 'R')}
+      {[a, b].map((v, i) => <circle key={i} cx={P(v)[0]} cy={P(v)[1]} r="18" fill="transparent" stroke="currentColor" opacity=".5" onPointerDown={e => { e.currentTarget.ownerSVGElement.setPointerCapture(e.pointerId); setDrag(i) }} />)}
+    </svg>
+    {F.map((x, i) => <div className="grid" key={i}><label>F{i + 1}: {x.m} N<input type="range" min="0" max="20" step="0.5" value={x.m} onChange={e => set(i, { m: +e.target.value })} /></label>
+      <label>Arah: {x.d}°<input type="range" min="0" max="360" step={snap ? 15 : 1} value={x.d} onChange={e => set(i, { d: +e.target.value })} /></label></div>)}
+    <div className="rumus"><p>α = {al}°</p><p>R = √({F[0].m}² + {F[1].m}² + 2·{F[0].m}·{F[1].m}·cos {al}°) = <b>{n(r)} N</b></p>
+      <p>F1x = {n(a[0])}, F1y = {n(a[1])}<br />F2x = {n(b[0])}, F2y = {n(b[1])}<br />Rx = {n(R[0])}, Ry = {n(R[1])}<br />R = √(Rx² + Ry²) = {n(r)} N, θR = {n(th)}°</p></div>
+    {al === 90 && <p className="alert">Sudut siku-siku: cos 90° = 0, pakai Pythagoras, jangan dijumlah biasa.</p>}
+    {al === 120 && F[0].m === F[1].m && <p className="alert">cos 120° = −0,5: besar resultan sama dengan gaya asalnya.</p>}
+  </section>
+}
+
+function Lab() {
+  const [sub, setSub] = useState('Vektor')
+  return <><div className="filter">{['Vektor', 'Balok'].map(t => <button key={t} aria-pressed={sub === t} onClick={() => setSub(t)}>Lab {t.toLowerCase()}</button>)}</div>{sub === 'Vektor' ? <Vektor /> : <Balok />}</>
+}
+
+function Musik() {
+  const [on, setOn] = useState(''), [vol, setVol] = useState(0.3), [lagu, setLagu] = useState(null)
+  const ref = useRef(null)
+  const stop = () => { if (ref.current) { clearInterval(ref.current.timer); ref.current.ctx.close(); ref.current = null } setOn('') }
+  useEffect(() => () => { if (ref.current) { clearInterval(ref.current.timer); ref.current.ctx.close() } }, [])
+  useEffect(() => () => { if (lagu) URL.revokeObjectURL(lagu) }, [lagu])
+  const play = mode => {
+    const same = on === mode; stop(); if (same) return
+    const ctx = new (window.AudioContext || window.webkitAudioContext)(), out = ctx.createGain()
+    out.gain.value = vol; out.connect(ctx.destination)
+    let timer
+    if (mode === 'Melodi tenang') {
+      const note = () => [1, 2].forEach(k => { const o = ctx.createOscillator(), g = ctx.createGain(), t = ctx.currentTime
+        o.frequency.value = [262, 294, 330, 392, 440, 523][Math.floor(Math.random() * 6)] / k
+        g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(0.2, t + 0.3); g.gain.exponentialRampToValueAtTime(0.001, t + 3.5)
+        o.connect(g).connect(out); o.start(t); o.stop(t + 3.6) })
+      note(); timer = setInterval(note, 1600)
+    } else {
+      const buf = ctx.createBuffer(1, ctx.sampleRate * 4, ctx.sampleRate), d = buf.getChannelData(0)
+      let last = 0
+      for (let i = 0; i < d.length; i++) { const w = Math.random() * 2 - 1; last = (last + 0.02 * w) / 1.02; d[i] = mode === 'Hujan' ? w * 0.25 : last * 3 }
+      const src = ctx.createBufferSource(), lp = ctx.createBiquadFilter()
+      src.buffer = buf; src.loop = true; lp.frequency.value = mode === 'Hujan' ? 2500 : 700
+      src.connect(lp).connect(out); src.start()
+    }
+    ref.current = { ctx, out, timer }; setOn(mode)
+  }
+  return <section><h2>Musik belajar</h2>
+    {['Melodi tenang', 'Hujan', 'Brown noise'].map(m => <button key={m} aria-pressed={on === m} onClick={() => play(m)}>{on === m ? '❚❚' : '▶'} {m}</button>)}
+    <label>Volume<input type="range" min="0" max="1" step="0.05" value={vol} onChange={e => { setVol(+e.target.value); if (ref.current) ref.current.out.gain.value = +e.target.value }} /></label>
+    <label>Putar lagu dari perangkatmu<input type="file" accept="audio/*" onChange={e => { if (e.target.files[0]) { stop(); setLagu(URL.createObjectURL(e.target.files[0])) } }} /></label>
+    {lagu && <audio src={lagu} controls loop autoPlay style={{ width: '100%' }} />}
+  </section>
+}
+
+function Todo() {
+  const [list, setList] = useSaved('todos', []), [text, setText] = useState('')
+  const add = () => { if (text.trim()) { setList([...list, { id: Date.now(), text: text.trim(), done: false }]); setText('') } }
+  const done = list.filter(t => t.done)
+  return <section className="proyek"><h2>Proyek hari ini</h2>
+    <p>{list.length === 0 ? 'Tulis pekerjaan pertamamu.' : done.length === list.length ? 'Tembok selesai, mantap!' : `${done.length} dari ${list.length} bata terpasang`}</p>
+    <div className="tembok" aria-hidden="true">{list.map((t, i) => <i key={t.id} className={i < done.length ? 'isi' : ''} />)}</div>
+    <input placeholder="Contoh: kerjakan 5 soal reaksi tumpuan" value={text} onChange={e => setText(e.target.value)} onKeyDown={e => e.key === 'Enter' && add()} />
+    <button onClick={add}>Tambah</button>
+    <div className="tempel">{list.map((t, i) => <article className={'catatan' + (t.done ? ' beres' : '')} key={t.id}>
+      <button className="buang" aria-label={'Hapus: ' + t.text} onClick={() => setList(list.filter(x => x.id !== t.id))}>✕</button>
+      <p>{t.text}</p>{t.done && <em>SELESAI</em>}
+      <button className="cek" aria-pressed={t.done} onClick={() => setList(list.map(x => x.id === t.id ? { ...x, done: !x.done } : x))}>{t.done ? '✓ Beres' : 'Tandai selesai'}</button></article>)}</div>
+    {done.length > 0 && <button onClick={() => setList(list.filter(t => !t.done))}>Bersihkan yang selesai</button>}
+  </section>
+}
+
+const KAT = { keluar: ['Makan', 'Transport', 'Print/Fotokopi', 'Alat Kuliah', 'Kas/Iuran', 'Lainnya'], masuk: ['Uang Saku', 'Tambahan', 'Lainnya'] }
+const rp = n => (n < 0 ? '−' : '') + 'Rp' + Math.abs(n).toLocaleString('id-ID')
+
+function Saku() {
+  const [data, setData] = useSaved('saku', { budget: 0, items: [] })
+  const [bulan, setBulan] = useState(day().slice(0, 7)), [jenis, setJenis] = useState('keluar'), [nominal, setNominal] = useState('')
+  const [kat, setKat] = useState(KAT.keluar[0]), [ket, setKet] = useState(''), [tgl, setTgl] = useState(day())
+  const items = data.items.filter(x => x.tgl.startsWith(bulan)).sort((a, b) => b.tgl.localeCompare(a.tgl) || b.id - a.id)
+  const total = list => list.reduce((t, x) => t + x.nominal, 0)
+  const keluar = total(items.filter(x => x.jenis === 'keluar')), masuk = total(items.filter(x => x.jenis === 'masuk'))
+  const dana = data.budget + masuk, sisa = dana - keluar
+  const persen = dana > 0 ? Math.min(100, keluar / dana * 100) : keluar > 0 ? 100 : 0
+  const rekap = KAT.keluar.map(k => [k, total(items.filter(x => x.jenis === 'keluar' && x.kat === k))]).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1])
+  const simpan = e => {
+    e.preventDefault()
+    const n = Number(nominal)
+    if (!(n > 0) || !tgl) return
+    setData({ ...data, items: [...data.items, { id: Date.now(), tgl, jenis, kat, ket: ket.trim() || kat, nominal: n }] })
+    setBulan(tgl.slice(0, 7)); setNominal(''); setKet('')
+  }
+  return <>
+    <section><h2>Saku kuliah</h2>
+      <label>Bulan<input type="month" value={bulan} onChange={e => setBulan(e.target.value || day().slice(0, 7))} /></label>
+      <label>Budget bulanan (Rp)<input inputMode="numeric" value={data.budget || ''} placeholder="0" onChange={e => setData({ ...data, budget: Number(e.target.value.replace(/\D/g, '')) })} /></label>
+      <div className="angka">{[['Terpakai', keluar], ['Masuk', masuk], ['Sisa', sisa]].map(([k, v]) => <p key={k}>{k}<b className={v < 0 ? 'minus' : ''}>{rp(v)}</b></p>)}</div>
+      <div className="meter" role="progressbar" aria-label="Pemakaian dana" aria-valuemin="0" aria-valuemax="100" aria-valuenow={Math.round(persen)}><i className={keluar > dana ? 'lewat' : ''} style={{ width: persen + '%' }} /></div></section>
+    <section><h2>Catat cepat</h2><form onSubmit={simpan}>
+      <div className="filter">{['keluar', 'masuk'].map(j => <button type="button" key={j} aria-pressed={jenis === j} onClick={() => { setJenis(j); setKat(KAT[j][0]) }}>{j === 'keluar' ? 'Keluar' : 'Masuk'}</button>)}</div>
+      <input inputMode="numeric" enterKeyHint="done" aria-label="Nominal" placeholder="Nominal (Rp)" value={nominal} onChange={e => setNominal(e.target.value.replace(/\D/g, ''))} />
+      <select aria-label="Kategori" value={kat} onChange={e => setKat(e.target.value)}>{KAT[jenis].map(k => <option key={k}>{k}</option>)}</select>
+      <input aria-label="Keterangan" placeholder="Keterangan (opsional)" value={ket} onChange={e => setKet(e.target.value)} />
+      <input type="date" aria-label="Tanggal" value={tgl} onChange={e => setTgl(e.target.value)} />
+      <button type="submit">Simpan</button></form></section>
+    {rekap.length > 0 && <section><h2>Pengeluaran per kategori</h2>{rekap.map(([k, v]) => <div className="rekap" key={k}><span>{k}</span><b>{rp(v)}</b><div className="meter"><i style={{ width: v / rekap[0][1] * 100 + '%' }} /></div></div>)}</section>}
+    <section><h2>Riwayat</h2>{!items.length && <p>Belum ada catatan di bulan ini.</p>}
+      {items.map(x => <div className="line" key={x.id}><div className="row"><b>{x.ket}</b><span>{x.tgl}, {x.kat}</span></div>
+        <b className="nominal">{x.jenis === 'keluar' ? '−' : '+'}{rp(x.nominal)}</b>
+        <button className="link" aria-label={'Hapus: ' + x.ket} onClick={() => { if (confirm('Hapus catatan ini?')) setData({ ...data, items: data.items.filter(y => y.id !== x.id) }) }}>Hapus</button></div>)}
+      <p><small>Rutin Export JSON di bagian Backup pada tab Nilai supaya catatan aman.</small></p></section></>
+}
+
+function ToDo() {
+  const [sub, setSub] = useState('Proyek')
+  return <><div className="filter">{['Proyek', 'Saku'].map(t => <button key={t} aria-pressed={sub === t} onClick={() => setSub(t)}>{t}</button>)}</div>{sub === 'Proyek' ? <Todo /> : <Saku />}</>
+}
+
+const KEYS = ['rs_profil', 'saku', 'todos', 'xp', 'tasks', 'cards', 'visit', 'nilai', 'rs_theme']
+function Backup() {
+  const unduh = () => {
+    const data = Object.fromEntries(KEYS.map(k => [k, localStorage.getItem(k)]))
+    const el = document.createElement('a')
+    el.href = URL.createObjectURL(new Blob([JSON.stringify(data)], { type: 'application/json' })); el.download = `ruang-sipil-backup-${day()}.json`; el.click()
+    setTimeout(() => URL.revokeObjectURL(el.href), 1000)
+  }
+  const pulih = async e => {
+    const input = e.target, file = input.files?.[0]
+    input.value = ''
+    if (!file) return
+    try {
+      const data = JSON.parse(await file.text())
+      const objek = v => v !== null && typeof v === 'object' && !Array.isArray(v)
+      if (!objek(data)) throw 0
+      for (const k of ['tasks', 'cards']) if (data[k] != null && !Array.isArray(JSON.parse(data[k]))) throw 0
+      const cek = { rs_profil: v => objek(v) && typeof v.nama === 'string', saku: v => objek(v) && Number.isFinite(v.budget) && Array.isArray(v.items), xp: Number.isFinite, tasks: Array.isArray, cards: Array.isArray, todos: Array.isArray, visit: objek, nilai: objek, rs_theme: v => v === 'dark' || v === 'light' }
+      const sah = KEYS.filter(k => { try { return typeof data[k] === 'string' && cek[k](JSON.parse(data[k])) } catch { return false } })
+      if (!sah.length) throw 0
+      if (!confirm('Timpa data sekarang dengan isi backup?')) return
+      sah.forEach(k => localStorage.setItem(k, data[k]))
+      location.reload()
+    } catch { alert('File backup tidak valid.') }
+  }
+  return <section><h2>Backup data</h2><p>File PDF tidak ikut diekspor, tetap tersimpan di browser ini.</p>
+    <button onClick={unduh}>Export JSON</button><label>Import JSON<input type="file" accept=".json" onChange={pulih} /></label></section>
+}
+
+function Nilai({ onPoint }) {
+  const [n, setN] = useSaved('nilai', { tugas: 80, bt: 20, uts: 70, bu: 30, ba: 50, target: 80 })
+  const need = (n.target - (n.tugas * n.bt + n.uts * n.bu) / 100) / (n.ba / 100)
+  const [end, setEnd] = useState(null), [now, setNow] = useState(Date.now())
+  useEffect(() => {
+    if (!end) return
+    const t = setInterval(() => { setNow(Date.now()); if (Date.now() >= end) { clearInterval(t); setEnd(null); onPoint(50); setUsai(true); bunyi(); navigator.vibrate?.([300, 200, 300]) } }, 500)
+    return () => clearInterval(t)
+  }, [end])
+  const alarm = useRef(null), [usai, setUsai] = useState(false)
+  const siap = () => {
+    if (!alarm.current || alarm.current.state === 'closed') alarm.current = new (window.AudioContext || window.webkitAudioContext)()
+    alarm.current.resume()
+    return alarm.current
+  }
+  const bunyi = () => {
+    const ctx = siap()
+    siap().resume().then(() => {
+      if (ctx.state === 'closed') return
+      for (let i = 0; i < 9; i++) {
+        const o = ctx.createOscillator(), g = ctx.createGain(), t = ctx.currentTime + i * 0.45 + Math.floor(i / 3) * 0.6
+        o.frequency.value = 880; g.gain.setValueAtTime(0.3, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.35)
+        o.connect(g).connect(ctx.destination); o.start(t); o.stop(t + 0.4)
+      }
+    }).catch(() => {})
+  }
+  useEffect(() => () => { alarm.current?.close() }, [])
+  const mulai = () => { setUsai(false); setNow(Date.now()); if (end) { alarm.current?.close(); alarm.current = null; setEnd(null) } else { siap(); setEnd(Date.now() + 15e5) } }
+  const s = end ? Math.max(0, Math.ceil((end - now) / 1000)) : 1500
+  const f = (k, label) => <label>{label}<input type="number" value={n[k]} onChange={e => setN({ ...n, [k]: +e.target.value })} /></label>
+  return <><section><h2>Target nilai UAS</h2><div className="grid">{f('tugas', 'Nilai tugas')}{f('bt', 'Bobot tugas %')}{f('uts', 'Nilai UTS')}{f('bu', 'Bobot UTS %')}{f('ba', 'Bobot UAS %')}{f('target', 'Target akhir')}</div>
+    <h3>{n.bt + n.bu + n.ba !== 100 || n.ba <= 0 ? 'Total bobot harus 100%.' : need > 100 ? 'Target belum terjangkau, butuh ' + need.toFixed(1) : need <= 0 ? 'Target sudah aman.' : 'Kamu butuh minimal ' + need.toFixed(1) + ' di UAS.'}</h3></section>
+    <section><h2>Fokus 25 menit</h2><div className="timer">{String(Math.floor(s / 60)).padStart(2, '0')}:{String(s % 60).padStart(2, '0')}</div>
+      <button onClick={mulai}>{end ? 'Batalkan' : 'Mulai fokus'}</button>
+      <button onClick={bunyi}>Tes bunyi</button>
+      {usai && <p className="alert" role="status">Sesi fokus selesai. +50 poin, istirahat 5 menit.</p>}</section></>
+}
+
+const STARS = Array.from({ length: 90 }, (_, i) => ({ left: (i * 61.8) % 100 + '%', top: (i * 37.7) % 100 + '%', width: 1 + i % 3, height: 1 + i % 3, animationDelay: (i % 7) * 0.5 + 's' }))
+const Sky = () => <div className="sky" aria-hidden="true"><div className="stars">{STARS.map((st, i) => <i key={i} style={st} />)}<b className="jatuh" /></div>
+  <div className="orb"><i /><i /><i /></div>{[0, 1, 2, 3].map(i => <span key={i} className="awan" style={{ top: 8 + i * 22 + '%', animationDuration: 50 + i * 17 + 's', animationDelay: -i * 23 + 's', scale: String(1 - i * 0.15) }} />)}</div>
+const Judul = ({ no, label, children }) => <div className="judul"><small>{no} / {label}</small><h2>{children}</h2></div>
+
+const AVATAR = ['👷', '👷‍♀️', '🧑‍🎓', '🦉', '🐱', '🚀', '🏗️', '🌉']
+const Avatar = ({ p }) => <span className="avatar">{p?.foto?.startsWith('data:image/') ? <img src={p.foto} alt="" /> : p?.avatar || AVATAR[0]}</span>
+
+function Intro() {
+  const [tampil, setTampil] = useState(true)
+  const tutup = () => setTampil(false)
+  useEffect(() => {
+    if (!tampil) return
+    const t = setTimeout(tutup, 3400)
+    return () => clearTimeout(t)
+  }, [tampil])
+  if (!tampil) return null
+  return <button className="intro" onClick={tutup} aria-label="Lewati animasi pembuka">
+    <svg viewBox="0 0 800 300" preserveAspectRatio="xMidYMax meet" aria-hidden="true">
+      {['M0 270H800', 'M40 270L80 190H280L320 270M80 190L120 270L160 190L200 270L240 190L280 270', 'M400 270V130H490V270M400 165H490M400 200H490M400 235H490M445 130V270', 'M510 270V170H570V270M510 205H570M510 240H570',
+        'M660 270V40M690 270V40M660 270L690 230L660 190L690 150L660 110L690 70L660 40', 'M560 40H780M690 40L660 10L560 40M660 10L780 40M590 40V100M575 100H605V118H575Z'].map((d, i) => <path key={i} d={d} pathLength="1" style={{ animationDelay: i * 0.18 + 's' }} />)}
+    </svg>
+    <strong>{'Ruang Sipil'.split('').map((h, i) => <span key={i} style={{ animationDelay: 0.5 + i * 0.07 + 's' }}>{h === ' ' ? '\u00a0' : h}</span>)}</strong>
+    <small>Bangun ilmumu, lantai demi lantai</small>
+  </button>
+}
+
+function Profil({ awal, onSimpan, onBatal }) {
+  const [p, setP] = useState({ nama: '', kampus: '', semester: '1', ...awal })
+  const isi = k => e => setP({ ...p, [k]: e.target.value })
+  const [galat, setGalat] = useState('')
+  const foto = async e => {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    if (!file) return
+    try {
+      const img = await createImageBitmap(file), c = document.createElement('canvas'), m = Math.min(img.width, img.height)
+      c.width = c.height = 160
+      c.getContext('2d').drawImage(img, (img.width - m) / 2, (img.height - m) / 2, m, m, 0, 0, 160, 160)
+      const data = c.toDataURL('image/jpeg', 0.85)
+      setGalat(''); setP(old => ({ ...old, foto: data }))
+    } catch { setGalat('Foto tidak bisa dibaca. Coba format JPG atau PNG.') }
+  }
+  return <div className="gate" role="dialog" aria-modal="true" aria-label="Profil"><form className="sheet" onSubmit={e => { e.preventDefault(); if (p.nama.trim()) onSimpan({ ...p, nama: p.nama.trim(), kampus: p.kampus.trim() }) }}>
+    <h1>{awal ? 'Edit profil' : 'Selamat datang di Ruang Sipil'}</h1>
+    <p>Kenalan dulu, ya. Data ini hanya tersimpan di browser perangkatmu.</p>
+    <div className="pilih"><Avatar p={p} /><div>{AVATAR.map(a => <button type="button" key={a} aria-label={'Pilih avatar ' + a} aria-pressed={!p.foto && (p.avatar || AVATAR[0]) === a} onClick={() => setP({ ...p, avatar: a, foto: '' })}>{a}</button>)}</div></div>
+    <label>Atau pakai foto sendiri<input type="file" accept="image/*" onChange={foto} /></label>{galat && <p role="alert">{galat}</p>}
+    <label>Nama panggilan<input required maxLength="24" autoComplete="nickname" value={p.nama} onChange={isi('nama')} /></label>
+    <label>Kampus (opsional)<input maxLength="60" value={p.kampus} onChange={isi('kampus')} /></label>
+    <label>Semester<select value={p.semester} onChange={isi('semester')}>{[1, 2, 3, 4, 5, 6, 7, 8].map(n => <option key={n}>{n}</option>)}</select></label>
+    <button type="submit">{awal ? 'Simpan' : 'Mulai belajar'}</button>{onBatal && <button type="button" className="link" onClick={onBatal}>Batal</button>}
+  </form></div>
+}
+
+function Hero({ go, profil }) {
+  const h = new Date().getHours()
+  return <header className="hero"><div><h1>Selamat {h < 11 ? 'pagi' : h < 15 ? 'siang' : h < 18 ? 'sore' : 'malam'}, {profil?.nama || 'Insinyur'}</h1>{profil && <p>Semester {profil.semester}{profil.kampus && ' · ' + profil.kampus}</p>}
+    <p className="kata">Mahasiswa sipil yang <span>{['Menghitung.', 'Menggambar.', 'Membangun.'].map((w, i) => <em key={w} style={{ animationDelay: i * 3 + 's' }}>{w}</em>)}</span></p>
+    <button onClick={() => go('Kartu')}>Mulai ulangan</button><button className="ghost" onClick={() => go('Lab')}>Buka lab</button></div>
+    <svg viewBox="0 0 320 120" aria-hidden="true"><path pathLength="1" d="M10 100H310L270 30H50L10 100M50 30L90 100L130 30L170 100L210 30L250 100L270 30" /></svg></header>
+}
+
+const TABS = ['Materi', 'Jadwal', 'Kartu', 'Lab', 'Nilai', 'To-Do']
+const ICONS = ['M4 4h6l2 3h8v13H4z', 'M4 6h16v14H4zM4 11h16M8 3v5M16 3v5', 'M8 4h12v13H8zM4 8v13h12', 'M3 9h18M12 10l-4 8h8z', 'M4 20V10M10 20V4M16 20v-7M22 20H2', 'M4 4h16v11l-5 5H4zM15 20v-5h5M8 9h8M8 13h4']
+
+export default function App() {
+  useEffect(() => {
+    try {
+      if (window.Notification?.permission !== 'granted' || localStorage.getItem('rs_notif_date') === day()) return
+      const dekat = (JSON.parse(localStorage.getItem('tasks')) || []).filter(t => daysLeft(t.date) >= 0 && daysLeft(t.date) <= 1)
+      if (!dekat.length) return
+      new Notification('Deadline dekat', { body: dekat.map(t => t.name).join(', ') })
+      localStorage.setItem('rs_notif_date', day())
+    } catch {}
+  }, [])
+  const [profil, setProfil] = useSaved('rs_profil', null), [ubah, setUbah] = useState(false)
+  const perluProfil = !profil?.nama || ubah
+  const [warm, setWarm] = useState(false), [theme, setTheme] = useSaved('rs_theme', 'dark'), [tab, setTab] = useState('Materi'), [f, setF] = useState('Semua')
+  const [xp, setXp] = useSaved('xp', 0), [tasks, setTasks] = useSaved('tasks', []), [cards, setCards] = useSaved('cards', [])
+  const [visit, setVisit] = useSaved('visit', { last: '', streak: 0 })
+  const point = v => setXp(x => x + v)
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme
+  }, [theme])
+  useEffect(() => {
+    const y = new Date(); y.setDate(y.getDate() - 1)
+    if (visit.last !== day()) setVisit({ last: day(), streak: visit.last === day(y) ? visit.streak + 1 : 1 })
+  }, [])
+  const soon = tasks.filter(t => daysLeft(t.date) >= 0 && daysLeft(t.date) <= 3)
+  return <><style>{CSS}</style><Sky />
+    <div className="app" inert={warm || perluProfil ? '' : undefined}><aside><h1>Ruang Sipil</h1><button className="akun" aria-label="Edit profil" onClick={() => setUbah(true)}><Avatar p={profil} /><b>{profil?.nama}</b></button><p><b>{Math.floor(xp / 50)} lantai</b><br />{50 - xp % 50} poin lagi</p><p>Streak {visit.streak} hari</p>
+      <button onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}>{theme === 'dark' ? 'Tema terang' : 'Tema gelap'}</button>
+      <button onClick={() => setWarm(true)}>Daily Warmup</button>
+      
+      <nav>{TABS.map(t => <button key={t} className={t === tab ? 'on' : ''} onClick={() => { setTab(t); window.scrollTo({ top: 0 }) }}><svg viewBox="0 0 24 24" aria-hidden="true"><path d={ICONS[TABS.indexOf(t)]} /></svg>{t}</button>)}</nav></aside>
+      <main>{tab === 'Materi' && <><Hero go={setTab} profil={profil} /><div className="stats">
+          {[['Streak', visit.streak + ' hari', 'Materi'], ['Kartu hari ini', cards.filter(c => c.due <= day()).length, 'Kartu'], ['Deadline dekat', soon.length, 'Jadwal'], ['Total poin', xp, 'Nilai']].map(([k, v, t]) =>
+            <button key={k} onClick={() => setTab(t)}><b>{v}</b>{k}</button>)}</div>
+          <Judul no="01" label="Mata kuliah">Tujuh fondasi semester ini.</Judul>
+          <div className="peta">{MATKUL.map(([n, k, c], i) => <button key={n} style={{ '--c': c }} onClick={() => { setF(n); document.getElementById('gudang')?.scrollIntoView({ behavior: 'smooth' }) }}>
+            <small>0{i + 1} · {k}</small><b>{n}</b><span>{cards.filter(x => x.mk === n && x.due <= day()).length} kartu, {tasks.filter(t => t.mk === n).length} tugas ↗</span></button>)}</div>
+          <div id="gudang"><Judul no="02" label="Gudang materi">Semua PDF, satu pencarian.</Judul></div></>}{soon.length > 0 && <div className="alert">Deadline dalam 3 hari: {soon.map(t => t.name).join(', ')}</div>}
+        <div hidden={tab !== 'Materi'}><Musik /></div>
+        {tab === 'Materi' && <Materi f={f} setF={setF} />}{tab === 'Jadwal' && <Jadwal tasks={tasks} setTasks={setTasks} />}
+        {tab === 'Kartu' && <Kartu cards={cards} setCards={setCards} onPoint={point} />}{tab === 'Lab' && <Lab />}{tab === 'To-Do' && <ToDo />}
+        <div hidden={tab !== 'Nilai'}><Nilai onPoint={point} /><Backup /></div></main></div><Intro />{perluProfil && <Profil awal={profil?.nama ? profil : null} onSimpan={p => { setProfil(p); setUbah(false) }} onBatal={profil?.nama ? () => setUbah(false) : null} />}{warm && <Quiz cards={cards} onDone={() => setWarm(false)} onPoint={point} />}</>
+}
+
+const CSS = `
+@import url('https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@700;800&family=Plus+Jakarta+Sans:wght@400;700&family=JetBrains+Mono&display=swap');
+:root{--ink:#111a3a;--blue:#2448ff;--lime:#c8f560;--coral:#ff6a4d;--card:#111622;--soft:#182032;--bg:#0B0E14;--text:#E8ECF4;--line:#232E45;--grafik:#38bdf8;color-scheme:dark}
+:root[data-theme=light]{--card:#fff;--soft:#ECE8DF;--bg:#F4F2EC;--text:#141923;--line:#D9D2C4;--grafik:#1d4ed8;color-scheme:light}
+body{margin:0;font:16px/1.55 'Plus Jakarta Sans',system-ui,sans-serif;color:var(--text);background:#0b1026;-webkit-tap-highlight-color:transparent}
+[data-theme=light] body{background:#bfe3ff}
+section{background:color-mix(in srgb,var(--card) 82%,transparent);backdrop-filter:blur(12px);border:1px solid var(--line);border-radius:24px;padding:22px;margin-bottom:18px;box-shadow:0 14px 40px #2448ff14;animation:rise .5s both}
+
+*{box-sizing:border-box}
+h1,h2,h3,.timer{font-family:'Bricolage Grotesque',sans-serif;line-height:1.1;margin:.2em 0 .5em}
+.app{display:grid;grid-template-columns:250px minmax(0,1fr);min-height:100vh}
+aside{background:var(--ink);color:#fff;padding:22px;text-align:center;margin:12px;border-radius:28px;position:sticky;top:12px;height:calc(100vh - 24px);overflow:auto}
+nav{display:grid;gap:6px}nav button{background:transparent;color:#fff}nav .on{background:var(--lime);color:var(--ink)}
+main{padding:24px;max-width:960px;width:100%}
+.hero{display:flex;flex-wrap:wrap;align-items:center;gap:16px;background:linear-gradient(125deg,#2448ff,#1a2a9c);color:#fff;border-radius:32px;padding:28px;margin-bottom:20px;animation:rise .6s both}
+.hero>div{flex:1 1 300px}.hero h1{font-size:clamp(30px,5vw,48px)}.hero svg{flex:1 1 220px;max-width:320px}
+.hero path{fill:none;stroke:var(--lime);stroke-width:4;stroke-linejoin:round;stroke-dasharray:1;animation:draw 2s ease both}.ghost{background:transparent;color:#fff;box-shadow:inset 0 0 0 2px #fff}
+
+section:nth-of-type(2){animation-delay:.08s}section:nth-of-type(3){animation-delay:.16s}section:nth-of-type(n+4){animation-delay:.24s}
+input,button{font:inherit;padding:11px 18px;margin:4px 6px 4px 0;border:2px solid var(--line);border-radius:14px;max-width:100%}
+button{background:var(--lime);border-color:transparent;border-radius:99px;font-weight:700;cursor:pointer;transition:transform .18s cubic-bezier(.3,1.8,.5,1),filter .18s}
+button:hover:not(:disabled){transform:translateY(-3px) scale(1.03);filter:brightness(1.05)}button:active:not(:disabled){transform:scale(.94)}
+button:focus-visible,input:focus-visible{outline:3px solid var(--coral);outline-offset:2px}input:focus{border-color:var(--blue)}
+.search{width:100%;font-size:19px;margin-bottom:18px;padding:16px 22px}
+.row{display:block;flex:1;width:100%;text-align:left;border-radius:14px;font-weight:400;overflow-wrap:anywhere}.row b,.row span{display:block}
+button.row:hover{transform:translateX(6px)!important}.line{display:flex;align-items:center;flex-wrap:wrap}.link{background:none;color:inherit;text-decoration:underline}
+.urgent{border-left:6px solid var(--coral);padding:10px 14px}.alert{background:var(--coral);color:var(--ink);font-weight:700;padding:12px 18px;border-radius:16px;margin-bottom:16px}
+.flash{animation:flip .4s both}iframe{width:100%;height:70vh;border:0}svg{width:100%}label{display:block}label input{display:block;width:100%}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px}.timer{font-size:72px}
+.gate{position:fixed;inset:0;z-index:50;display:flex;overflow-y:auto;overscroll-behavior:contain;background:var(--blue);padding:16px}.sheet{background:var(--card);box-shadow:0 14px 40px #2448ff14;border-radius:32px;padding:30px;max-width:520px;width:100%;animation:rise .6s both}
+.opt{display:block;width:100%}.opt.right{background:var(--lime);animation:pop .4s}.opt.wrong{background:var(--coral);animation:shake .4s}
+@keyframes rise{from{opacity:0;transform:translateY(24px)}}@keyframes draw{from{stroke-dashoffset:1}}@keyframes flip{from{transform:rotateX(-70deg);opacity:0}}
+@keyframes pop{50%{transform:scale(1.05)}}@keyframes shake{25%{transform:translateX(-8px)}75%{transform:translateX(8px)}}
+@media(max-width:700px){.app{display:block}aside{position:static;height:auto}main{padding:12px}nav{grid-template-columns:repeat(3,1fr)}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+
+
+
+
+.sheet{color:var(--text)}
+input{background:var(--card);color:var(--text);min-height:46px;font-size:16px}button{min-height:44px;color:var(--ink)}
+.row,.opt,.search{background:var(--soft);color:var(--text)}.link,.ghost,nav button{color:inherit}.hero .ghost{color:#fff}.opt.right,.opt.wrong{color:var(--ink)}.timer{color:#5b76ff}
+nav button{display:flex;align-items:center;gap:10px;margin:0}nav svg{width:20px;height:20px;flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linejoin:round}nav .on{color:var(--ink)}
+.stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-bottom:18px}.stats button{background:color-mix(in srgb,var(--card) 82%,transparent);backdrop-filter:blur(12px);color:var(--text);border-radius:20px;margin:0;font-weight:400;font-size:13px;padding:12px}
+.stats b{display:block;font:800 28px 'Bricolage Grotesque',sans-serif}
+main{margin:0 auto;min-width:0}
+@media(min-width:701px) and (max-width:1000px){.app{grid-template-columns:190px minmax(0,1fr)}aside{padding:14px;margin:8px}main{padding:14px}}
+@media(max-width:1000px){.stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:700px){
+main{padding:12px 12px calc(96px + env(safe-area-inset-bottom))}
+aside{margin:0;border-radius:0 0 28px 28px;padding:calc(12px + env(safe-area-inset-top)) 16px 12px;overflow:visible}
+nav{position:fixed;z-index:20;left:8px;right:8px;bottom:calc(8px + env(safe-area-inset-bottom));grid-template-columns:repeat(6,minmax(0,1fr));gap:2px;padding:6px;border-radius:22px;background:#111a3af2;color:#fff;box-shadow:0 8px 30px #0006}
+nav button{flex-direction:column;gap:2px;font-size:11px;padding:6px 0;border:0;border-radius:16px}
+section,.hero{padding:18px;border-radius:22px}input:not([type=checkbox]),section>button,.flash button{width:100%;margin-right:0}.hero svg{display:none}iframe{height:60vh}}
+select{font:inherit;font-size:16px;min-height:46px;padding:8px 12px;margin:4px 6px 4px 0;border-radius:14px;background:var(--card);color:var(--text);border:2px solid var(--line);max-width:100%}
+.badge{display:inline-flex;align-items:center;gap:6px;border:1px solid;border-radius:99px;padding:1px 9px;font:13px 'JetBrains Mono',monospace;color:var(--text)}.badge i{width:8px;height:8px;border-radius:50%}
+.filter{display:flex;gap:6px;overflow-x:auto;padding:4px 0 12px}.filter button{white-space:nowrap;flex:none;margin:0}button[aria-pressed=false]{background:var(--soft);color:var(--text)}
+.kanvas{display:block;max-width:520px;margin:auto;touch-action:none;font-weight:700}.rumus,.timer,.stats b{font-family:'JetBrains Mono',monospace;font-variant-numeric:tabular-nums}.rumus{background:var(--soft);padding:4px 14px;border-radius:14px;overflow-x:auto}
+
+.sky{position:fixed;inset:0;z-index:-1;overflow:hidden;pointer-events:none;background:linear-gradient(#070b1f,#16214d 60%,#2b2f66)}
+.sky:before{content:'';position:absolute;inset:0;background:linear-gradient(#8ecbff,#d9efff 55%,#ffe2b8);opacity:0;transition:opacity 1.2s}[data-theme=light] .sky:before{opacity:1}
+.stars{position:absolute;inset:0;transition:opacity 1s}[data-theme=light] .stars{opacity:0}.stars i{position:absolute;background:#fff;border-radius:50%;animation:kelip 3s infinite}
+.jatuh{position:absolute;top:8%;left:85%;width:130px;height:2px;background:linear-gradient(90deg,#fff,transparent);rotate:-32deg;opacity:0;animation:jatuh 20s linear 2s infinite}
+.orb{position:absolute;top:7%;right:8%;width:90px;height:90px;border-radius:50%;background:#e8ecf7;box-shadow:0 0 50px #c9d4ff99;transition:background 1.2s,box-shadow 1.2s,rotate 1.2s}
+.orb i{position:absolute;border-radius:50%;background:#bcc4da;width:20px;height:20px;top:18px;left:22px;transition:opacity 1s}.orb i+i{width:13px;height:13px;top:52px;left:50px}.orb i+i+i{width:9px;height:9px;top:58px;left:20px}
+[data-theme=light] .orb{background:#ffc93c;box-shadow:0 0 0 14px #ffd96644,0 0 80px 30px #ffb34788;rotate:360deg}[data-theme=light] .orb i{opacity:0}
+.awan{position:absolute;left:-240px;width:200px;height:56px;border-radius:99px;background:#8d9bd0;opacity:.2;animation:awan linear infinite}.awan:before,.awan:after{content:'';position:absolute;background:inherit;border-radius:50%;width:90px;height:90px;bottom:8px;left:30px}.awan:after{width:66px;height:66px;left:100px}[data-theme=light] .awan{background:#fff;opacity:.85}
+@keyframes awan{to{transform:translateX(calc(100vw + 480px))}}@keyframes kelip{50%{opacity:.25}}@keyframes jatuh{0%{translate:0 0;opacity:1}6%{translate:-60vw 38vw;opacity:0}100%{opacity:0}}
+
+.judul{margin:36px 0 14px}.judul small{font:13px 'JetBrains Mono',monospace;letter-spacing:.08em}.judul h2{font-size:clamp(28px,5vw,44px);margin:4px 0}
+.peta{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:12px}.peta button{display:flex;flex-direction:column;justify-content:space-between;align-items:flex-start;text-align:left;min-height:150px;border-radius:24px;margin:0;padding:18px;background:var(--c);color:#10142a}
+.peta button:nth-child(odd){rotate:-1deg}.peta button:nth-child(even){rotate:1deg}.peta b{font:800 24px/1.1 'Bricolage Grotesque',sans-serif}.peta span,.peta small{font-weight:400;font-size:13px}
+.kata span{display:inline-grid;vertical-align:bottom;font-weight:700;color:#c8f560}.kata em{grid-area:1/1;opacity:0;animation:ganti 9s infinite both}.kata em:first-child{opacity:1}
+@keyframes ganti{0%{opacity:0;translate:0 14px}5%,30%{opacity:1;translate:0 0}35%,100%{opacity:0;translate:0 -14px}}
+.proyek{border:2px dashed #f5a623}.tembok{display:flex;flex-wrap:wrap-reverse;gap:4px;margin-bottom:10px}
+.tembok i{width:46px;height:20px;border:2px dashed var(--line);border-radius:4px}.tembok i.isi{border:0;background:linear-gradient(#e8825f,#c85a3a);animation:pasang .5s cubic-bezier(.3,1.8,.5,1)}
+@keyframes pasang{from{translate:0 -30px;opacity:0}}@keyframes cap{from{scale:2.5;opacity:0}}
+.tempel{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:20px;margin:22px 0 12px}
+.catatan{position:relative;display:flex;flex-direction:column;justify-content:space-between;min-height:170px;padding:26px 14px 10px;color:#2b2414;background:#ffe970;box-shadow:0 12px 18px #0004;border-radius:3px 3px 26px 3px;rotate:-2deg;transition:rotate .2s,translate .2s;animation:tempelkan .45s cubic-bezier(.3,1.8,.5,1)}
+.catatan:nth-child(4n+2){background:#ffb3c7;rotate:2deg}.catatan:nth-child(4n+3){background:#a8e6ff;rotate:-1deg}.catatan:nth-child(4n){background:#c8f59a;rotate:1.5deg}.catatan:hover{rotate:0deg;translate:0 -5px}
+.catatan:before{content:'';position:absolute;top:-10px;left:50%;translate:-50% 0;width:68px;height:22px;background:#ffffff99;box-shadow:0 1px 4px #0002;rotate:-3deg}
+.catatan p{margin:0 0 10px;font-weight:700;overflow-wrap:anywhere}.catatan.beres p{text-decoration:line-through;opacity:.55}
+.catatan button{margin:0;background:#ffffffa6;color:#2b2414;font-size:13px;padding:6px 10px}.catatan .buang{position:absolute;top:2px;right:2px;background:none}
+.catatan em{align-self:center;font:800 16px 'JetBrains Mono',monospace;color:#c81e1e;border:3px double;border-radius:6px;padding:2px 8px;rotate:-12deg;margin-bottom:8px;animation:cap .4s}
+@keyframes tempelkan{from{scale:1.4;opacity:0}}
+.gulir{overflow:hidden;padding:8px 0 14px;mask-image:linear-gradient(90deg,transparent,#000 6%,#000 94%,transparent)}
+.gulir>div{display:flex;width:max-content;animation:gulir 28s linear infinite}.gulir>div>div{display:flex;gap:10px;padding-right:10px}
+.gulir:hover>div,.gulir:active>div,.gulir:focus-within>div{animation-play-state:paused}
+.gulir button{margin:0;white-space:nowrap;border:2px solid var(--c)}.gulir button:nth-child(odd){rotate:-2deg}.gulir button:nth-child(even){rotate:2deg}
+@keyframes gulir{to{transform:translateX(-50%)}}
+.gate .sheet{margin:auto}summary{cursor:pointer;min-height:44px;font-weight:700}
+@media(max-width:700px),(prefers-reduced-motion:reduce){.gulir{overflow-x:auto;mask-image:none}.gulir>div{animation:none}.gulir>div>div[aria-hidden=true]{display:none}}
+.angka{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px}.angka p{margin:8px 0;background:var(--soft);border-radius:14px;padding:10px 12px}
+.angka b{display:block;font-size:20px;overflow-wrap:anywhere}.angka b,.rekap b,.nominal{font-family:'JetBrains Mono',monospace;font-variant-numeric:tabular-nums}.minus{color:var(--coral)}
+.meter{height:12px;border-radius:99px;background:var(--soft);overflow:hidden}.meter i{display:block;height:100%;max-width:100%;background:var(--grafik)}.meter i.lewat{background:var(--coral)}
+.rekap{display:grid;grid-template-columns:1fr auto;gap:4px 10px;margin-bottom:12px}.rekap .meter{grid-column:1/-1}.line .row{min-width:140px}.nominal{margin:0 8px}
+@media(max-width:700px){form select,form button[type=submit]{width:100%;margin-right:0}}
+/* liquid glass */
+:root{--kaca:rgba(24,30,54,.48);--kilau:inset 0 1px 0 #ffffff4d,inset 0 -1px 0 #ffffff14,0 18px 50px #00000040;--tepi:#ffffff26;--blur:blur(26px) saturate(190%)}
+:root[data-theme=light]{--kaca:rgba(255,255,255,.46);--kilau:inset 0 1px 0 #fff,inset 0 -1px 0 #ffffff80,0 18px 50px #1c3a7a1f;--tepi:#ffffffb3}
+body,input,button,select{font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text','Plus Jakarta Sans',system-ui,sans-serif}
+h1,h2,h3,.judul h2,.peta b,.stats b{font-family:-apple-system,BlinkMacSystemFont,'SF Pro Display','Plus Jakarta Sans',system-ui,sans-serif;letter-spacing:-.035em;font-weight:800}
+.sky:after{content:'';position:absolute;inset:-25%;background:radial-gradient(circle at 25% 30%,#0a84ff80,transparent 24%),radial-gradient(circle at 75% 40%,#bf5af266,transparent 24%),radial-gradient(circle at 45% 78%,#ff375f59,transparent 22%),radial-gradient(circle at 80% 80%,#64d2ff66,transparent 22%);animation:alir 18s ease-in-out infinite alternate}
+@keyframes alir{50%{transform:translate(8%,-6%) rotate(20deg) scale(1.12)}100%{transform:translate(-8%,7%) rotate(-18deg)}}
+section,.stats button,.sheet,.judul{background:var(--kaca);-webkit-backdrop-filter:var(--blur);backdrop-filter:var(--blur);border:1px solid var(--tepi);box-shadow:var(--kilau);border-radius:30px}
+.judul{padding:14px 22px}.stats button{border-radius:24px}
+input,select,.search{background:var(--kaca);border:1px solid var(--tepi);box-shadow:inset 0 1px 3px #0000001f;border-radius:18px}
+button{background:linear-gradient(180deg,#3b9dff,#0a74f0);color:#fff;box-shadow:inset 0 1px 0 #ffffff80,0 6px 16px #0a84ff40}
+button[aria-pressed=false],.row,.opt{background:var(--kaca);color:var(--text);box-shadow:inset 0 1px 0 #ffffff40}.link{background:none;box-shadow:none}
+button:active:not(:disabled){transform:scale(.92,.88)}
+.hero{position:relative;overflow:hidden;background:linear-gradient(135deg,#0a84ffcc,#5e5ce6b3 55%,#bf5af299);border:1px solid #ffffff40;box-shadow:var(--kilau);border-radius:40px}
+.hero:before{content:'';position:absolute;width:260px;height:260px;right:-50px;bottom:-90px;background:linear-gradient(135deg,#ffffff59,#64d2ff33);border-radius:42% 58% 63% 37%/45% 40% 60% 55%;animation:cair 9s ease-in-out infinite alternate}.hero>*{position:relative}
+@keyframes cair{50%{border-radius:63% 37% 38% 62%/55% 62% 38% 45%;transform:rotate(60deg) scale(1.15)}100%{border-radius:38% 62% 45% 55%/62% 38% 62% 38%;transform:rotate(130deg)}}
+.hero button{background:#fffffff2;color:#0a64d8}.hero .ghost{background:#ffffff2e;box-shadow:inset 0 1px 0 #ffffff80}
+.peta button{box-shadow:inset 0 2px 0 #ffffffb3,inset 0 -10px 24px #ffffff40,0 14px 30px #0003;border-radius:32px}
+nav button{background:none;box-shadow:none;border-radius:18px}nav .on{background:linear-gradient(180deg,#ffffff47,#ffffff1f);box-shadow:inset 0 1px 0 #ffffff99,0 6px 18px #0003;color:var(--text)}
+[data-theme=light] nav .on{background:#fff;color:#0a64d8}
+aside{background:var(--kaca);color:var(--text);border:1px solid var(--tepi);box-shadow:var(--kilau)}
+@media(min-width:701px){aside{-webkit-backdrop-filter:var(--blur);backdrop-filter:var(--blur);border-radius:34px}}
+@media(max-width:700px){nav{background:var(--kaca);color:var(--text);-webkit-backdrop-filter:var(--blur);backdrop-filter:var(--blur);border:1px solid var(--tepi);box-shadow:var(--kilau);border-radius:30px}nav button{border-radius:24px}}
+.gate{background:#0b1026a6;-webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px)}form.sheet label{margin-bottom:10px}form.sheet label input,form.sheet label select,form.sheet button[type=submit]{display:block;width:100%}
+.avatar{display:inline-grid;place-items:center;width:72px;height:72px;flex:none;border-radius:50%;overflow:hidden;font-size:38px;background:linear-gradient(135deg,#64d2ff,#5e5ce6);border:2px solid #ffffffb3}.avatar img{width:100%;height:100%;object-fit:cover}
+.akun{display:flex;flex-direction:column;align-items:center;gap:4px;margin:0 auto 8px;background:none;box-shadow:none;color:inherit}
+.pilih{display:flex;flex-direction:column;align-items:center;gap:8px;margin-bottom:10px}.pilih div{display:flex;flex-wrap:wrap;justify-content:center}.pilih button{font-size:22px;padding:4px 10px}.pilih button[aria-pressed=true]{outline:3px solid #0a84ff}
+.intro{position:fixed;inset:0;z-index:100;display:flex;flex-direction:column;align-items:center;justify-content:center;width:100%;margin:0;padding:20px;border-radius:0;color:#fff;background:linear-gradient(#ffffff0d 1px,transparent 1px) 0 0/32px 32px,linear-gradient(90deg,#ffffff0d 1px,transparent 1px) 0 0/32px 32px,linear-gradient(#08112b,#123a7a);animation:redup .9s ease 2.5s forwards}
+.intro:hover:not(:disabled),.intro:active:not(:disabled){transform:none;filter:none}
+.intro svg{position:absolute;left:0;bottom:0;width:100%;height:65%}.intro path{fill:none;stroke:#64d2ff;stroke-width:3;stroke-linejoin:round;stroke-dasharray:1;opacity:.6;animation:draw 1.4s ease both}
+.intro strong{position:relative;font-size:clamp(44px,12vw,110px);letter-spacing:-.04em;white-space:nowrap;margin-bottom:8px}.intro strong span{display:inline-block;animation:huruf .7s cubic-bezier(.2,1.6,.4,1) both}
+.intro small{position:relative;font-size:15px;font-weight:400;animation:rise .8s 1.4s both}
+@keyframes huruf{from{opacity:0;transform:translateY(40px) scale(.6);filter:blur(10px)}}@keyframes redup{to{opacity:0;visibility:hidden}}
+`

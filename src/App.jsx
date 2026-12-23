@@ -31,6 +31,19 @@ const Pilih = ({ value, onChange }) => <select aria-label="Mata kuliah" value={v
 const Chips = ({ value, onChange }) => <div className="gulir"><div>{[0, 1].map(k => <div key={k} aria-hidden={k === 1}>{['Semua', ...MATKUL.map(m => m[0]), 'Umum'].map(n => <button key={n} tabIndex={k ? -1 : 0} aria-pressed={value === n} onClick={() => onChange(n)} style={{ '--c': find(n)[2] }}>{n}</button>)}</div>)}</div></div>
 const cocok = (f, mk) => f === 'Semua' || find(mk)[0] === f
 
+const AksiMatkul = ({ mk, cards, tasks, onKartu, onTugas, compact = false }) => {
+  const jmlKartu = cards.filter(x => cocok(mk, x.mk) && x.due <= day()).length
+  const jmlTugas = tasks.filter(t => cocok(mk, t.mk)).length
+  return <div className={'matkul-kanan' + (compact ? ' ringkas' : '')}>
+    <button type="button" className={'mk-box kartu' + (jmlKartu === 0 ? ' kosong' : '')} aria-label={`Lihat ${jmlKartu} kartu jatuh tempo ${mk}`} onClick={() => onKartu(mk)}>
+      <b>{jmlKartu}</b><span>Kartu</span>
+    </button>
+    <button type="button" className={'mk-box tugas' + (jmlTugas === 0 ? ' kosong' : '')} aria-label={`Lihat ${jmlTugas} tugas ${mk}`} onClick={() => onTugas(mk)}>
+      <b>{jmlTugas}</b><span>Tugas</span>
+    </button>
+  </div>
+}
+
 const BANK = [
   ['Manakah yang merupakan besaran skalar?', ['Usaha', 'Gaya', 'Perpindahan'], 'Usaha dan energi adalah skalar, gaya adalah vektor.'],
   ['Resultan 6 N dan 8 N yang tegak lurus?', ['10 N', '14 N', '2 N'], '√(6² + 8²) = 10 N, bukan dijumlah biasa.'],
@@ -75,27 +88,26 @@ function Quiz({ cards, onDone, onPoint }) {
   </div></div>
 }
 
-function Materi({ f, setF }) {
-  const [docs, setDocs] = useState([]), [q, setQ] = useState(''), [msg, setMsg] = useState('')
-  const [mk, setMk] = useState('Fisika'), [topik, setTopik] = useState(''), [view, setView] = useState(null)
+function Materi({ f, setF, docs, loadDocs, docErr, cards, tasks, onKartu, onTugas }) {
+  const [q, setQ] = useState(''), [msg, setMsg] = useState('')
+  const [mk, setMk] = useState(f === 'Semua' ? 'Fisika' : f), [topik, setTopik] = useState(''), [view, setView] = useState(null)
   const blob = useRef(null)
   const lepas = () => { if (blob.current) URL.revokeObjectURL(blob.current); blob.current = null }
   useEffect(() => lepas, [])
-  const load = () => db('readonly', s => s.getAll()).then(setDocs).catch(() => setMsg('Penyimpanan browser tidak bisa dibuka.'))
-  useEffect(() => { load(); navigator.storage?.persist?.() }, [])
+  useEffect(() => { if (f !== 'Semua') setMk(f) }, [f])
   const upload = async e => {
     const files = [...e.target.files]; e.target.value = ''
-    for (const f of files) try {
-      setMsg('Membaca ' + f.name + '…')
-      const pdf = await pdfjs.getDocument({ data: await f.arrayBuffer() }).promise, pages = []
+    for (const file of files) try {
+      setMsg('Membaca ' + file.name + '…')
+      const pdf = await pdfjs.getDocument({ data: await file.arrayBuffer() }).promise, pages = []
       for (let p = 1; p <= pdf.numPages; p++) {
         const c = await (await pdf.getPage(p)).getTextContent()
         pages.push(c.items.map(t => t.str).join(' ').replace(/\s+/g, ' '))
       }
-      await db('readwrite', s => s.put({ id: crypto.randomUUID(), name: f.name, mk, topik: topik.trim() || 'Lainnya', pages, file: f }))
-      setMsg(f.name + ' tersimpan.')
-    } catch { setMsg(f.name + ' gagal dibaca. Pastikan PDF tidak rusak atau terkunci.') }
-    load()
+      await db('readwrite', s => s.put({ id: crypto.randomUUID(), name: file.name, mk, topik: topik.trim() || 'Lainnya', pages, file }))
+      setMsg(file.name + ' tersimpan.')
+    } catch { setMsg(file.name + ' gagal dibaca. Pastikan PDF tidak rusak atau terkunci.') }
+    loadDocs().catch(() => setMsg('Penyimpanan browser tidak bisa dibuka.'))
   }
   const open = (d, p = 1) => {
     lepas(); blob.current = URL.createObjectURL(d.file)
@@ -109,26 +121,41 @@ function Materi({ f, setF }) {
       hits.push({ d, p: i + 1, k, a: t.slice(Math.max(0, k - 60), k), m: t.slice(k, k + term.length), b: t.slice(k + term.length, k + term.length + 80) })
   })
   const order = d => { const i = MATKUL.findIndex(m => m[0] === d); return i < 0 ? 9 : i }
-  const groups = [...new Set(docs.filter(d => cocok(f, d.mk)).map(d => d.mk || 'Umum'))].sort((a, b) => order(a) - order(b))
+  const groups = [...new Set(docs.filter(d => cocok(f, d.mk)).map(d => find(d.mk)[0]))].sort((a, b) => order(a) - order(b))
+  const statusMsg = msg || (docErr ? 'Penyimpanan browser tidak bisa dibuka.' : '')
   return <>
     <input className="search" placeholder="Cari di semua PDF, misalnya: momen inersia" value={q} onChange={e => setQ(e.target.value)} />
     <Chips value={f} onChange={setF} />
     {term && <section><h2>{hits.length} kemunculan ditemukan{hits.length > 80 ? ', 80 pertama ditampilkan' : ''}</h2>
-      {hits.slice(0, 80).map(h => <button className="row" key={h.d.id + h.p + '-' + h.k} onClick={() => open(h.d, h.p)}>
-        <b>{h.d.name}, hlm. {h.p}</b><span>…{h.a}<mark>{h.m}</mark>{h.b}…</span></button>)}</section>}
+      <div className="materi-list">{hits.slice(0, 80).map(h => <div className="materi-item" style={{ '--c': find(h.d.mk)[2] }} key={h.d.id + h.p + '-' + h.k}>
+        <button className="row" onClick={() => open(h.d, h.p)}>
+          <b>{h.d.name}, hlm. {h.p}</b><span>…{h.a}<mark>{h.m}</mark>{h.b}…</span></button></div>)}</div></section>}
     {view && <section><h2>{view.name}</h2>
       <a href={view.url} target="_blank" rel="noreferrer">Buka di tab baru (halaman {view.p})</a>
       <iframe key={view.key} src={view.url} title={view.name} /></section>}
     <section><h2>Tambah materi</h2>
       <Pilih value={mk} onChange={setMk} />
       <input placeholder="Pertemuan / topik" value={topik} onChange={e => setTopik(e.target.value)} />
-      <input type="file" accept="application/pdf" multiple onChange={upload} /><p>{msg}</p></section>
-    {!docs.length && <p>Belum ada materi. Isi mata kuliah, lalu pilih PDF pertamamu.</p>}
-    {groups.map(g => <section key={g}><h2><Badge mk={g} /> {g}</h2>
-      {docs.filter(d => (d.mk || 'Umum') === g).sort((a, b) => a.topik.localeCompare(b.topik, 'id', { numeric: true })).map(d =>
-        <div className="line" key={d.id}><button className="row" onClick={() => open(d)}><b>{d.topik}</b><span>{d.name} ({d.pages.length} hlm.)</span></button>
-          <button className="link" onClick={async () => { if (confirm('Hapus ' + d.name + '?')) { await db('readwrite', s => s.delete(d.id)); if (view?.id === d.id) { lepas(); setView(null) } load() } }}>Hapus</button></div>)}
-    </section>)}
+      <input type="file" accept="application/pdf" multiple onChange={upload} />{statusMsg && <p>{statusMsg}</p>}</section>
+    {!docs.length && <section><p>Belum ada materi. Isi mata kuliah, lalu pilih PDF pertamamu.</p></section>}
+    {docs.length > 0 && !groups.length && <section><p>Belum ada PDF untuk <b>{f}</b>. Pilih mata kuliah lain atau tambah PDF di atas.</p></section>}
+    {groups.map(g => {
+      const list = docs.filter(d => cocok(g, d.mk)).sort((a, b) => a.topik.localeCompare(b.topik, 'id', { numeric: true }))
+      return <section className="gudang-group" key={g}>
+        <div className="gudang-head">
+          <div>
+            <h2><Badge mk={g} /> {g}</h2>
+            <small>{list.length} file PDF tersimpan</small>
+          </div>
+          <AksiMatkul mk={g} cards={cards} tasks={tasks} onKartu={onKartu} onTugas={onTugas} compact />
+        </div>
+        <div className="materi-list">{list.map(d =>
+          <div className="materi-item" style={{ '--c': find(g)[2] }} key={d.id}>
+            <button className="row" onClick={() => open(d)}><b>{d.topik}</b><span>{d.name} ({d.pages.length} hlm.)</span></button>
+            <button className="link" onClick={async () => { if (confirm('Hapus ' + d.name + '?')) { await db('readwrite', s => s.delete(d.id)); if (view?.id === d.id) { lepas(); setView(null) } loadDocs().catch(() => setMsg('Penyimpanan browser tidak bisa dibuka.')) } }}>Hapus</button>
+          </div>)}</div>
+      </section>
+    })}
   </>
 }
 
@@ -142,25 +169,29 @@ function ics(t) {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000)
 }
 
-function Jadwal({ tasks, setTasks }) {
-  const [name, setName] = useState(''), [date, setDate] = useState(''), [mk, setMk] = useState('Umum')
+function Jadwal({ tasks, setTasks, f, setF }) {
+  const [name, setName] = useState(''), [date, setDate] = useState(''), [mk, setMk] = useState(f === 'Semua' ? 'Umum' : f)
+  useEffect(() => { if (f !== 'Semua') setMk(f) }, [f])
   const add = () => { if (name && date) { setTasks([...tasks, { id: Date.now(), name, date, mk }]); setName(''); window.Notification?.requestPermission() } }
-  return <section><h2>Tugas dan ujian</h2>
+  const list = [...tasks].filter(t => cocok(f, t.mk)).sort((a, b) => a.date.localeCompare(b.date))
+  return <><Chips value={f} onChange={setF} /><section><h2>Tugas dan ujian</h2>
     <input placeholder="Contoh: UTS Mekanika Tanah" value={name} onChange={e => setName(e.target.value)} />
     <input type="date" value={date} onChange={e => setDate(e.target.value)} />
     <Pilih value={mk} onChange={setMk} />
     <button onClick={add}>Tambah pengingat</button>
-    {[...tasks].sort((a, b) => a.date.localeCompare(b.date)).map(t => { const n = daysLeft(t.date); return <div className="line" key={t.id}>
+    {!list.length && <p>{f === 'Semua' ? 'Belum ada tugas atau ujian.' : `Tidak ada tugas untuk ${f}.`}</p>}
+    {list.map(t => { const n = daysLeft(t.date); return <div className="line" key={t.id}>
       <div className={'row ' + (n <= 3 ? 'urgent' : '')}><b><Badge mk={t.mk} /> {t.name}</b><span>{t.date}, {n < 0 ? 'sudah lewat' : n === 0 ? 'hari ini' : n + ' hari lagi'}</span></div>
       <button className="link" onClick={() => ics(t)}>Ke kalender</button>
       <button className="link" onClick={() => setTasks(tasks.filter(x => x.id !== t.id))}>Selesai</button></div> })}
-  </section>
+  </section></>
 }
 
-function Kartu({ cards, setCards, onPoint }) {
-  const [q, setQ] = useState(''), [a, setA] = useState(''), [hint, setHint] = useState(''), [mk, setMk] = useState('Fisika')
-  const [f, setF] = useState('Semua'), [show, setShow] = useState(0)
+function Kartu({ cards, setCards, onPoint, f, setF }) {
+  const [q, setQ] = useState(''), [a, setA] = useState(''), [hint, setHint] = useState(''), [mk, setMk] = useState(f === 'Semua' ? 'Fisika' : f)
+  const [show, setShow] = useState(0)
   const [edit, setEdit] = useState(null), form = useRef(null)
+  useEffect(() => { setShow(0) }, [f])
   const kosong = () => { setQ(''); setA(''); setHint(''); setEdit(null) }
   const simpan = () => {
     const isi = { q: q.trim(), a: a.trim(), hint: hint.trim(), mk }
@@ -500,10 +531,14 @@ export default function App() {
   }, [])
   const [profil, setProfil] = useSaved('rs_profil', null), [ubah, setUbah] = useState(false)
   const perluProfil = !profil?.nama || ubah
-  const [warm, setWarm] = useState(false), [theme, setTheme] = useSaved('rs_theme', 'dark'), [tab, setTab] = useState('Materi'), [f, setF] = useState('Semua')
+  const [warm, setWarm] = useState(false), [theme, setTheme] = useSaved('rs_theme', 'dark'), [tab, setTab] = useState('Materi')
+  const [f, setF] = useState('Semua'), [kartuF, setKartuF] = useState('Semua'), [jadwalF, setJadwalF] = useState('Semua')
   const [xp, setXp] = useSaved('xp', 0), [tasks, setTasks] = useSaved('tasks', []), [cards, setCards] = useSaved('cards', [])
   const [visit, setVisit] = useSaved('visit', { last: '', streak: 0 })
+  const [docs, setDocs] = useState([]), [docErr, setDocErr] = useState(false)
+  const loadDocs = () => db('readonly', s => s.getAll()).then(r => { setDocs(r); setDocErr(false); return r }).catch(err => { setDocErr(true); throw err })
   const point = v => setXp(x => x + v)
+  useEffect(() => { loadDocs().catch(() => {}); navigator.storage?.persist?.() }, [])
   useEffect(() => {
     document.documentElement.dataset.theme = theme
   }, [theme])
@@ -511,6 +546,11 @@ export default function App() {
     const y = new Date(); y.setDate(y.getDate() - 1)
     if (visit.last !== day()) setVisit({ last: day(), streak: visit.last === day(y) ? visit.streak + 1 : 1 })
   }, [])
+  const pilihMatkul = n => { setF(n); document.getElementById('gudang')?.scrollIntoView({ behavior: 'smooth' }) }
+  const bukaKartu = n => { setKartuF(n); setTab('Kartu'); window.scrollTo({ top: 0 }) }
+  const bukaTugas = n => { setJadwalF(n); setTab('Jadwal'); window.scrollTo({ top: 0 }) }
+  const adaUmum = docs.some(d => find(d.mk)[0] === 'Umum') || cards.some(c => find(c.mk)[0] === 'Umum') || tasks.some(t => find(t.mk)[0] === 'Umum')
+  const daftarMatkul = adaUmum ? [...MATKUL, ['Umum', 'UMM', '#8B98B1']] : MATKUL
   const soon = tasks.filter(t => daysLeft(t.date) >= 0 && daysLeft(t.date) <= 3)
   return <><style>{CSS}</style><Sky />
     <div className="app" inert={warm || perluProfil ? '' : undefined}><aside><h1>Ruang Sipil</h1><button className="akun" aria-label="Edit profil" onClick={() => setUbah(true)}><Avatar p={profil} /><b>{profil?.nama}</b></button><p><b>{Math.floor(xp / 50)} lantai</b><br />{50 - xp % 50} poin lagi</p><p>Streak {visit.streak} hari</p>
@@ -518,16 +558,38 @@ export default function App() {
       <button onClick={() => setWarm(true)}>Daily Warmup</button>
       
       <nav>{TABS.map(t => <button key={t} className={t === tab ? 'on' : ''} onClick={() => { setTab(t); window.scrollTo({ top: 0 }) }}><svg viewBox="0 0 24 24" aria-hidden="true"><path d={ICONS[TABS.indexOf(t)]} /></svg>{t}</button>)}</nav></aside>
-      <main>{tab === 'Materi' && <><Hero go={setTab} profil={profil} /><div className="stats">
-          {[['Streak', visit.streak + ' hari', 'Materi'], ['Kartu hari ini', cards.filter(c => c.due <= day()).length, 'Kartu'], ['Deadline dekat', soon.length, 'Jadwal'], ['Total poin', xp, 'Nilai']].map(([k, v, t]) =>
-            <button key={k} onClick={() => setTab(t)}><b>{v}</b>{k}</button>)}</div>
+      <main>{tab === 'Materi' && <><Hero go={t => t === 'Kartu' ? bukaKartu('Semua') : setTab(t)} profil={profil} /><div className="stats">
+          {[['Streak', visit.streak + ' hari', () => setTab('Materi')], ['Kartu hari ini', cards.filter(c => c.due <= day()).length, () => bukaKartu('Semua')], ['Deadline dekat', soon.length, () => bukaTugas('Semua')], ['Total poin', xp, () => setTab('Nilai')]].map(([k, v, go]) =>
+            <button key={k} onClick={go}><b>{v}</b>{k}</button>)}</div>
           <Judul no="01" label="Mata kuliah">Tujuh fondasi semester ini.</Judul>
-          <div className="peta">{MATKUL.map(([n, k, c], i) => <button key={n} style={{ '--c': c }} onClick={() => { setF(n); document.getElementById('gudang')?.scrollIntoView({ behavior: 'smooth' }) }}>
-            <small>0{i + 1} · {k}</small><b>{n}</b><span>{cards.filter(x => x.mk === n && x.due <= day()).length} kartu, {tasks.filter(t => t.mk === n).length} tugas ↗</span></button>)}</div>
-          <div id="gudang"><Judul no="02" label="Gudang materi">Semua PDF, satu pencarian.</Judul></div></>}{soon.length > 0 && <div className="alert">Deadline dalam 3 hari: {soon.map(t => t.name).join(', ')}</div>}
+          <section className="matkul-sec">
+            <div className="matkul-head">
+              <div>
+                <h3>Daftar mata kuliah</h3>
+                <p>Klik baris untuk membuka PDF di bawah, atau kotak kanan untuk Kartu &amp; Tugas.</p>
+              </div>
+              {f !== 'Semua' && <button type="button" className="matkul-reset" onClick={() => setF('Semua')}>Tampilkan semua</button>}
+            </div>
+            <div className="matkul-list">{daftarMatkul.map(([n, k, c], i) => {
+              const jmlPdf = docs.filter(d => cocok(n, d.mk)).length
+              return <div className={'matkul-row' + (f === n ? ' aktif' : '')} style={{ '--c': c }} key={n}>
+                <button type="button" className="matkul-main" onClick={() => pilihMatkul(n)}>
+                  <span className="matkul-kode"><i />{String(i + 1).padStart(2, '0')} · {k}</span>
+                  <span className="matkul-info">
+                    <b>{n}</b>
+                    <small>{jmlPdf > 0 ? `${jmlPdf} PDF tersimpan` : 'Belum ada PDF'}</small>
+                  </span>
+                </button>
+                <AksiMatkul mk={n} cards={cards} tasks={tasks} onKartu={bukaKartu} onTugas={bukaTugas} />
+              </div>
+            })}</div>
+          </section></>}
+        {soon.length > 0 && <div className="alert">Deadline dalam 3 hari: {soon.map(t => t.name).join(', ')}</div>}
         <div hidden={tab !== 'Materi'}><Musik /></div>
-        {tab === 'Materi' && <Materi f={f} setF={setF} />}{tab === 'Jadwal' && <Jadwal tasks={tasks} setTasks={setTasks} />}
-        {tab === 'Kartu' && <Kartu cards={cards} setCards={setCards} onPoint={point} />}{tab === 'Lab' && <Lab />}{tab === 'To-Do' && <ToDo />}
+        {tab === 'Materi' && <><div id="gudang"><Judul no="02" label="Gudang materi">Semua PDF, satu pencarian.</Judul></div>
+          <Materi f={f} setF={setF} docs={docs} loadDocs={loadDocs} docErr={docErr} cards={cards} tasks={tasks} onKartu={bukaKartu} onTugas={bukaTugas} /></>}
+        {tab === 'Jadwal' && <Jadwal tasks={tasks} setTasks={setTasks} f={jadwalF} setF={setJadwalF} />}
+        {tab === 'Kartu' && <Kartu cards={cards} setCards={setCards} onPoint={point} f={kartuF} setF={setKartuF} />}{tab === 'Lab' && <Lab />}{tab === 'To-Do' && <ToDo />}
         <div hidden={tab !== 'Nilai'}><Nilai onPoint={point} /><Backup /></div></main></div><Intro />{perluProfil && <Profil awal={profil?.nama ? profil : null} onSimpan={p => { setProfil(p); setUbah(false) }} onBatal={profil?.nama ? () => setUbah(false) : null} />}{warm && <Quiz cards={cards} onDone={() => setWarm(false)} onPoint={point} />}</>
 }
 
@@ -601,8 +663,6 @@ select{font:inherit;font-size:16px;min-height:46px;padding:8px 12px;margin:4px 6
 @keyframes awan{to{transform:translateX(calc(100vw + 480px))}}@keyframes kelip{50%{opacity:.25}}@keyframes jatuh{0%{translate:0 0;opacity:1}6%{translate:-60vw 38vw;opacity:0}100%{opacity:0}}
 
 .judul{margin:36px 0 14px}.judul small{font:13px 'JetBrains Mono',monospace;letter-spacing:.08em}.judul h2{font-size:clamp(28px,5vw,44px);margin:4px 0}
-.peta{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:12px}.peta button{display:flex;flex-direction:column;justify-content:space-between;align-items:flex-start;text-align:left;min-height:150px;border-radius:24px;margin:0;padding:18px;background:var(--c);color:#10142a}
-.peta button:nth-child(odd){rotate:-1deg}.peta button:nth-child(even){rotate:1deg}.peta b{font:800 24px/1.1 'Bricolage Grotesque',sans-serif}.peta span,.peta small{font-weight:400;font-size:13px}
 .kata span{display:inline-grid;vertical-align:bottom;font-weight:700;color:#c8f560}.kata em{grid-area:1/1;opacity:0;animation:ganti 9s infinite both}.kata em:first-child{opacity:1}
 @keyframes ganti{0%{opacity:0;translate:0 14px}5%,30%{opacity:1;translate:0 0}35%,100%{opacity:0;translate:0 -14px}}
 .proyek{border:2px dashed #f5a623}.tembok{display:flex;flex-wrap:wrap-reverse;gap:4px;margin-bottom:10px}
@@ -632,7 +692,7 @@ select{font:inherit;font-size:16px;min-height:46px;padding:8px 12px;margin:4px 6
 :root{--kaca:rgba(24,30,54,.48);--kilau:inset 0 1px 0 #ffffff4d,inset 0 -1px 0 #ffffff14,0 18px 50px #00000040;--tepi:#ffffff26;--blur:blur(26px) saturate(190%)}
 :root[data-theme=light]{--kaca:rgba(255,255,255,.46);--kilau:inset 0 1px 0 #fff,inset 0 -1px 0 #ffffff80,0 18px 50px #1c3a7a1f;--tepi:#ffffffb3}
 body,input,button,select{font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text','Plus Jakarta Sans',system-ui,sans-serif}
-h1,h2,h3,.judul h2,.peta b,.stats b{font-family:-apple-system,BlinkMacSystemFont,'SF Pro Display','Plus Jakarta Sans',system-ui,sans-serif;letter-spacing:-.035em;font-weight:800}
+h1,h2,h3,.judul h2,.matkul-info b,.stats b{font-family:-apple-system,BlinkMacSystemFont,'SF Pro Display','Plus Jakarta Sans',system-ui,sans-serif;letter-spacing:-.035em;font-weight:800}
 .sky:after{content:'';position:absolute;inset:-25%;background:radial-gradient(circle at 25% 30%,#0a84ff80,transparent 24%),radial-gradient(circle at 75% 40%,#bf5af266,transparent 24%),radial-gradient(circle at 45% 78%,#ff375f59,transparent 22%),radial-gradient(circle at 80% 80%,#64d2ff66,transparent 22%);animation:alir 18s ease-in-out infinite alternate}
 @keyframes alir{50%{transform:translate(8%,-6%) rotate(20deg) scale(1.12)}100%{transform:translate(-8%,7%) rotate(-18deg)}}
 section,.stats button,.sheet,.judul{background:var(--kaca);-webkit-backdrop-filter:var(--blur);backdrop-filter:var(--blur);border:1px solid var(--tepi);box-shadow:var(--kilau);border-radius:30px}
@@ -645,7 +705,6 @@ button:active:not(:disabled){transform:scale(.92,.88)}
 .hero:before{content:'';position:absolute;width:260px;height:260px;right:-50px;bottom:-90px;background:linear-gradient(135deg,#ffffff59,#64d2ff33);border-radius:42% 58% 63% 37%/45% 40% 60% 55%;animation:cair 9s ease-in-out infinite alternate}.hero>*{position:relative}
 @keyframes cair{50%{border-radius:63% 37% 38% 62%/55% 62% 38% 45%;transform:rotate(60deg) scale(1.15)}100%{border-radius:38% 62% 45% 55%/62% 38% 62% 38%;transform:rotate(130deg)}}
 .hero button{background:#fffffff2;color:#0a64d8}.hero .ghost{background:#ffffff2e;box-shadow:inset 0 1px 0 #ffffff80}
-.peta button{box-shadow:inset 0 2px 0 #ffffffb3,inset 0 -10px 24px #ffffff40,0 14px 30px #0003;border-radius:32px}
 nav button{background:none;box-shadow:none;border-radius:18px}nav .on{background:linear-gradient(180deg,#ffffff47,#ffffff1f);box-shadow:inset 0 1px 0 #ffffff99,0 6px 18px #0003;color:var(--text)}
 [data-theme=light] nav .on{background:#fff;color:#0a64d8}
 aside{background:var(--kaca);color:var(--text);border:1px solid var(--tepi);box-shadow:var(--kilau)}
@@ -661,4 +720,56 @@ aside{background:var(--kaca);color:var(--text);border:1px solid var(--tepi);box-
 .intro strong{position:relative;font-size:clamp(44px,12vw,110px);letter-spacing:-.04em;white-space:nowrap;margin-bottom:8px}.intro strong span{display:inline-block;animation:huruf .7s cubic-bezier(.2,1.6,.4,1) both}
 .intro small{position:relative;font-size:15px;font-weight:400;animation:rise .8s 1.4s both}
 @keyframes huruf{from{opacity:0;transform:translateY(40px) scale(.6);filter:blur(10px)}}@keyframes redup{to{opacity:0;visibility:hidden}}
+
+/* section khusus daftar mata kuliah & materi berjejer ke bawah */
+#gudang{scroll-margin-top:16px}
+.matkul-head{display:flex;align-items:flex-end;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:14px;padding-bottom:12px;border-bottom:1px solid var(--tepi)}
+.matkul-head h3{margin:0 0 4px;font-size:22px}.matkul-head p{margin:0;font-size:13px;opacity:.78}
+.matkul-reset{background:color-mix(in srgb,var(--soft) 80%,transparent);border:1px solid var(--tepi);color:var(--text);box-shadow:none;font-size:13px;padding:8px 14px;min-height:38px;margin:0;white-space:nowrap}
+.matkul-list,.materi-list{display:flex;flex-direction:column;gap:10px}
+.matkul-row{display:flex;align-items:stretch;justify-content:space-between;gap:10px;background:color-mix(in srgb,var(--soft) 72%,transparent);border:1px solid var(--tepi);border-left:5px solid var(--c);border-radius:18px;padding:6px;transition:border-color .2s,background .2s,transform .2s}
+.matkul-row:hover{border-color:var(--c);background:color-mix(in srgb,var(--c) 12%,var(--soft));transform:translateX(3px)}
+.matkul-row.aktif{border-color:var(--c);background:color-mix(in srgb,var(--c) 18%,var(--soft));box-shadow:0 0 0 1px var(--c),0 8px 22px color-mix(in srgb,var(--c) 22%,transparent)}
+.matkul-main{flex:1;min-width:0;display:flex;align-items:center;gap:14px;text-align:left;background:transparent;box-shadow:none;border:0;color:var(--text);border-radius:12px;margin:0;padding:10px 12px;min-height:54px}
+.matkul-main:hover:not(:disabled){transform:none;filter:none}
+.matkul-kode{flex:none;display:inline-flex;align-items:center;gap:6px;font:700 12px 'JetBrains Mono',monospace;color:var(--text);background:color-mix(in srgb,var(--c) 18%,var(--card));border:1px solid color-mix(in srgb,var(--c) 60%,transparent);border-radius:10px;padding:5px 9px;white-space:nowrap}
+.matkul-kode i{width:8px;height:8px;border-radius:50%;background:var(--c)}
+.matkul-info{min-width:0;display:flex;flex-direction:column;gap:2px}
+.matkul-info b{font-size:17px;line-height:1.2;color:var(--text);overflow-wrap:anywhere}
+.matkul-info small{font-size:13px;font-weight:400;opacity:.78;color:var(--text)}
+.matkul-kanan{display:flex;align-items:stretch;gap:8px;flex:none}
+.mk-box{display:flex;flex-direction:column;align-items:center;justify-content:center;min-width:68px;margin:0;padding:8px 10px;border-radius:14px;border:1px solid transparent;line-height:1.1;color:#fff}
+.mk-box:hover:not(:disabled){transform:translateY(-2px);filter:brightness(1.08)}
+.mk-box b{font:800 19px/1 'JetBrains Mono',monospace;font-variant-numeric:tabular-nums}
+.mk-box span{font-size:11px;font-weight:700;letter-spacing:.03em;margin-top:3px}
+.mk-box.kartu{background:linear-gradient(180deg,#0ea5e9,#0369a1);box-shadow:inset 0 1px 0 #ffffff66,0 6px 14px #0284c738}
+.mk-box.tugas{background:linear-gradient(180deg,#fb923c,#ea580c);box-shadow:inset 0 1px 0 #ffffff66,0 6px 14px #ea580c38}
+.mk-box.kartu.kosong{background:#0ea5e924;border-color:#38bdf866;color:var(--text);box-shadow:none}
+.mk-box.tugas.kosong{background:#fb923c24;border-color:#fb923c66;color:var(--text);box-shadow:none}
+.matkul-kanan.ringkas .mk-box{min-width:58px;padding:6px 8px;border-radius:12px}
+.matkul-kanan.ringkas .mk-box b{font-size:15px}
+.matkul-kanan.ringkas .mk-box span{font-size:10px}
+.gudang-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:14px;padding-bottom:12px;border-bottom:1px solid var(--tepi)}
+.gudang-head h2{margin:0;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.gudang-head small{display:block;font-size:13px;opacity:.75;margin-top:4px}
+.materi-item{display:flex;align-items:center;gap:8px;background:color-mix(in srgb,var(--soft) 72%,transparent);border:1px solid var(--tepi);border-left:4px solid var(--c,var(--line));border-radius:16px;padding:6px 10px 6px 6px}
+.materi-item .row{flex:1;min-width:0;background:transparent;box-shadow:none;border:0;border-radius:11px;margin:0;padding:10px 12px;color:var(--text);text-align:left}
+.materi-item .row:hover:not(:disabled){transform:translateX(4px)!important;background:color-mix(in srgb,var(--c,#38bdf8) 10%,transparent)}
+.materi-item .row b{font-size:15px;margin-bottom:2px}
+.materi-item .row span{font-size:13px;opacity:.78}
+.materi-item .link{flex:none;margin:0;padding:8px 12px;font-size:13px;min-height:40px}
+@media(max-width:700px){
+  .matkul-row{gap:8px}
+  .matkul-main{flex-direction:column;align-items:flex-start;gap:6px;padding:8px 6px 8px 10px}
+  .matkul-kode{font-size:11px;padding:3px 7px}
+  .matkul-info b{font-size:15px}
+  .matkul-info small{font-size:12px}
+  .matkul-kanan{gap:6px}
+  .mk-box{min-width:54px;padding:6px;border-radius:12px}
+  .mk-box b{font-size:16px}
+  .mk-box span{font-size:10px}
+  .materi-item{padding:4px 6px 4px 4px}
+  .materi-item .row{padding:8px 10px}
+  .materi-item .link{padding:6px 10px}
+}
 `

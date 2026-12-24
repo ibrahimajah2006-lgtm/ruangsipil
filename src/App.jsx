@@ -1911,7 +1911,7 @@ textarea:focus-visible{outline:3px solid var(--coral);outline-offset:2px}textare
   .kartu-list-row{flex-direction:column;align-items:stretch}
   .kartu-list-aksi{flex-direction:row;justify-content:flex-end}
 }
-`  return <div className={'matkul-kanan' + (compact ? ' ringkas' : '')}>
+return <div className={'matkul-kanan' + (compact ? ' ringkas' : '')}>
     <button type="button" className={'mk-box kartu' + (jmlKartu === 0 ? ' kosong' : '')} aria-label={`Lihat ${jmlKartu} kartu jatuh tempo ${mk}`} onClick={() => onKartu(mk)}>
       <b>{jmlKartu}</b><span>Kartu</span>
     </button>
